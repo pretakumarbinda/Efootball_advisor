@@ -1,0 +1,36 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# Environment variables & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Databases, vector index & downloaded media (adjust if you want small samples tracked)
+*.db
+*.sqlite3
+chroma_efootball_kb/
+card_images/
+
+# Scratch / sample / test artifacts (keep only if intentionally tracked)
+player_page.html
+extracted_sample.txt
+vinicius_sample.json
+test.py
+test2.py
+parse_test.py
