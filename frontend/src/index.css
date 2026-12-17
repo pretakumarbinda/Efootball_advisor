@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+.pitch-surface {
+  background: repeating-linear-gradient(
+    to bottom,
+    #14532d 0%,
+    #14532d 10%,
+    #166534 10%,
+    #166534 20%
+  );
+}

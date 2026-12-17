@@ -26,6 +26,8 @@ Thumbs.db
 *.sqlite3
 chroma_efootball_kb/
 card_images/
+frontend/node_modules/
+frontend/dist/
 
 # Scratch / sample / test artifacts (keep only if intentionally tracked)
 player_page.html

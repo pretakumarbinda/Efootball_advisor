@@ -1,38 +1,35 @@
-# eFootball Squad Advisor & Tactical Chatbot (`efootball_data`)
+# eFootball AI Squad Builder & Tactical Advisor
 
-An AI-powered squad analysis and tactical advisory system for **eFootball**, combining structured player/manager data, tactical knowledge bases, vector retrieval (ChromaDB), and LLM-driven coaching explanations.
+An AI-powered squad builder and tactical coaching website for **eFootball**. Users build and save their squad on an interactive 2D football pitch (searching across 51,000+ players and 1,000 managers with on-demand `efhub.com` caching), and an AI coach recommends the best formation, team playstyle, Starting XI & Bench roles, Individual Instructions (2 Attacking + 2 Defensive), per-player Additional Skills & progression focus, and in-game passing/build-up/defending techniques.
 
-## Key Features
+## Features
 
-- **Player & Manager Data Pipeline:** Collects, parses, and indexes player profiles, manager playstyles/proficiencies, and card assets (`build_db.py`, `build_managers.py`, `download_images.py`, `players_index.json`, `managers_index.json`).
-- **Tactical & Video Knowledge Base:** Integrates structured tactical notes (`tactics_kb.md`) and video-derived insights (`collect_youtube.py`, `youtube_knowledge.json`) for formation, playstyle, and in-game strategy guidance.
-- **Hybrid Storage & Retrieval:** Uses SQLite (`efootball.db`) alongside a persistent ChromaDB vector store (`chroma_efootball_kb/`) for fast lookup and semantic context retrieval.
-- **Squad & Tactical Chat Engine:** `EFootballSquadAI` (`squad_ai.py`) handles squad analysis and conversational tactical advice (`analyze_squad_and_chat`) with resilient error/retry handling.
+- **Full-Stack Web App (`api.py` + `frontend/`):**
+  - **FastAPI Backend (`api.py`):** REST API for players, managers, on-demand efhub caching (`efootball_store.py`), saved squads CRUD (`saved_squads` table in `efootball.db`), instant squad diagnostics, structured AI tactical reports (`/api/analyze`), and conversational follow-up coaching (`/api/chat`).
+  - **React + TypeScript + Tailwind Frontend (`frontend/`):** Interactive drag-and-drop 2D football pitch, AI formation overlay toggle, custom added-skills modal (up to 5 slots), saved squads management, English / বাংলা+English output toggle, and tabbed tactical playbook.
+- **Upgraded Tactical Knowledge Base & AI Engine (`tactics_kb.md`, `squad_ai.py`):**
+  - Covers team playstyles (`LBC`, `QC`, `Possession Game`, `Out Wide`, `Long Ball`), player style synergy, 5-slot skill recommendations, Individual Instructions limits, progression allocation, and in-game passing/pressing mechanics.
+  - BM25 section retriever over `tactics_kb.md` and distilled `summary_notes` from `youtube_knowledge.json` (`collect_youtube.py --summarize`).
 
-## Project Structure
+## Setup & Run
 
-```text
-efootball_data/
-├── card_images/
-│   ├── managers/
-│   └── players/
-├── chroma_efootball_kb/
-│   └── chroma.sqlite3
-├── build_db.py
-├── build_managers.py
-├── check_manager.py
-├── check_status.py
-├── collect_youtube.py
-├── download_images.py
-├── efootball.db
-├── extracted_sample.txt
-├── managers_index.json
-├── parse_test.py
-├── player_page.html
-├── players_index.json
-├── squad_ai.py
-├── tactics_kb.md
-├── test.py
-├── test2.py
-├── vinicius_sample.json
-└── youtube_knowledge.json
+### 1. Backend (`.venv`)
+```bash
+pip --python .venv/bin/python install -r requirements.txt
+.venv/bin/python build_db.py --limit 60
+.venv/bin/python build_managers.py --limit 30
+.venv/bin/uvicorn api:app --reload --port 8000
+```
+
+### 2. Frontend (`frontend/`)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:5173` (or build `npm run build` in `frontend/` and serve everything directly from `uvicorn api:app --port 8000`).
+
+### 3. Tests
+```bash
+.venv/bin/pytest -v
+```
