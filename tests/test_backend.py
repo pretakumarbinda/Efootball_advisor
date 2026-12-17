@@ -1,0 +1,286 @@
+"""Tests for efootball_store, squad_ai, and FastAPI backend endpoints."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import api
+from efootball_store import init_db, upsert_manager, upsert_player
+from squad_ai import (
+    EFootballSquadAI,
+    TacticalKnowledgeBase,
+    compute_squad_diagnostics,
+)
+
+
+def _seed_test_db(db_path: str) -> None:
+    conn = init_db(db_path)
+    upsert_manager(
+        conn,
+        {
+            "id": "m1",
+            "name": "Mikel Arteta",
+            "age": 42,
+            "possession_game": 75,
+            "quick_counter": 65,
+            "long_ball_counter": 90,
+            "out_wide": 60,
+            "long_ball": 55,
+            "overload": 50,
+            "has_boost": 1,
+            "boosts_json": json.dumps([0, 3]),
+            "linkup_json": json.dumps([{"name": "Breakthrough Pass C"}]),
+            "image_url": "https://example.com/m1.png",
+        },
+    )
+    upsert_player(
+        conn,
+        {
+            "id": "p1",
+            "name": "Lionel Messi",
+            "position": "SS",
+            "ovr": 90,
+            "playing_style": "Deep-Lying Forward",
+            "team": "Inter Miami",
+            "league": "MLS",
+            "height": 170,
+            "weight": 72,
+            "preferred_foot": "Left",
+            "weak_foot_usage": 2,
+            "weak_foot_accuracy": 3,
+            "form": 2,
+            "image_url": "https://example.com/p1.png",
+            "stats_json": json.dumps(
+                {"offensiveAwareness": 92, "finishing": 91, "lowPass": 88, "dribbling": 95}
+            ),
+            "skills_json": json.dumps(["doubleTouch", "oneTouchPass"]),
+            "additional_positions_json": json.dumps([{"position": "AMF", "familiarity": 2}]),
+        },
+    )
+    upsert_player(
+        conn,
+        {
+            "id": "p2",
+            "name": "Paolo Maldini",
+            "position": "CB",
+            "ovr": 89,
+            "playing_style": "Build Up",
+            "team": "AC Milan",
+            "league": "Serie A",
+            "height": 186,
+            "weight": 85,
+            "preferred_foot": "Right",
+            "weak_foot_usage": 3,
+            "weak_foot_accuracy": 4,
+            "form": 2,
+            "image_url": "https://example.com/p2.png",
+            "stats_json": json.dumps(
+                {"defensiveAwareness": 93, "ballWinning": 91, "speed": 84}
+            ),
+            "skills_json": json.dumps(["interception", "blocker", "manMarking"]),
+            "additional_positions_json": json.dumps([{"position": "LB", "familiarity": 2}]),
+        },
+    )
+    conn.close()
+
+
+class _FakeModels:
+    def __init__(self, reply_text: str):
+        self.reply_text = reply_text
+        self.last_prompt = ""
+
+    def list(self):
+        return [SimpleNamespace(name="models/gemini-2.5-flash", supported_actions=["generateContent"])]
+
+    def generate_content(self, model, contents, config=None):
+        self.last_prompt = contents
+        return SimpleNamespace(text=self.reply_text)
+
+
+def test_kb_ignores_unsummarized_youtube_noise(tmp_path):
+    kb_md = tmp_path / "tactics_kb.md"
+    kb_md.write_text("## 1. Skills\nUse One-touch Pass and Double Touch.", encoding="utf-8")
+
+    yt_json = tmp_path / "youtube_knowledge.json"
+    yt_json.write_text(
+        json.dumps(
+            [
+                {
+                    "video_id": "v1",
+                    "title": "Noisy Song Video",
+                    "transcript": "I lost my best friend at 23 lyrics",
+                    "summary_notes": "",
+                },
+                {
+                    "video_id": "v2",
+                    "title": "Clean Tactical Guide",
+                    "transcript": "raw",
+                    "summary_notes": "Always put Defensive on Offensive Full-back.",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    kb = TacticalKnowledgeBase(kb_md_path=str(kb_md), youtube_json_path=str(yt_json))
+    out = kb.retrieve("Defensive full-back tactics", n_results=5)
+    assert "Always put Defensive on Offensive Full-back" in out
+    assert "I lost my best friend" not in out
+
+
+def test_compute_squad_diagnostics(tmp_path):
+    db_path = str(tmp_path / "test.db")
+    _seed_test_db(db_path)
+    from efootball_store import get_or_fetch_manager, get_players_by_ids
+
+    mgr = get_or_fetch_manager("m1", db_path=db_path)
+    players = get_players_by_ids(["p1", "p2"], db_path=db_path)
+    diag = compute_squad_diagnostics(mgr, players)
+    assert diag["recommended_manager_playstyle"] == "Long Ball Counter"
+    assert diag["avg_ovr"] == 89.5
+    assert any("Goalkeeper" in w for w in diag["warnings"])
+
+
+def test_squad_ai_structured_and_chat_dedup(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "test.db")
+    _seed_test_db(db_path)
+
+    fake_json = json.dumps(
+        {
+            "best_formation": "4-2-1-3",
+            "alternative_formation": "4-1-2-3",
+            "recommended_playstyle": "Long Ball Counter",
+            "playstyle_reasoning": "Matches Arteta 90 LBC.",
+            "starting_xi": [
+                {
+                    "player_id": "p1",
+                    "player_name": "Lionel Messi",
+                    "assigned_position": "SS",
+                    "x": 50,
+                    "y": 20,
+                    "role_note": "Links midfield and runners.",
+                }
+            ],
+            "bench": [],
+            "individual_instructions": {
+                "attacking": [{"instruction": "Counter Target", "player_name": "Lionel Messi", "reason": "Save stamina"}],
+                "defensive": [],
+            },
+            "player_skill_advice": [
+                {
+                    "player_id": "p1",
+                    "player_name": "Lionel Messi",
+                    "assigned_position": "SS",
+                    "existing_skills": ["doubleTouch", "oneTouchPass"],
+                    "recommended_add_skills": ["First-time Shot", "Through Passing"],
+                    "progression_focus": "Dexterity + Shooting",
+                    "why": "Boosts finishing and playmaking.",
+                }
+            ],
+            "ingame_techniques": {
+                "how_to_play": "Stay compact and launch vertical counters.",
+                "build_up_and_attack": ["Play CB to DMF then vertical."],
+                "when_to_pass": ["Trigger L1+Pass only when space is open."],
+                "defending_and_pressing": ["Hold Match-up centrally."],
+                "second_half_plan": "Bring on Super-sub at 60'.",
+            },
+            "suggested_signings": [],
+            "summary_markdown": "Ready.",
+        }
+    )
+
+    fake_models = _FakeModels(fake_json)
+    monkeypatch.setattr(
+        "squad_ai.genai.Client",
+        lambda api_key: SimpleNamespace(models=fake_models),
+    )
+
+    engine = EFootballSquadAI(api_key="dummy-key", db_path=db_path)
+    res = engine.analyze_squad_structured(
+        manager_id="m1",
+        player_ids=["p1", "p2"],
+        language="en",
+        squad_slots=[{"player_id": "p1", "role_group": "XI", "assigned_position": "AMF", "custom_skills": ["First-time Shot"]}],
+    )
+    assert res["best_formation"] == "4-2-1-3"
+    assert "User Added Skills: ['First-time Shot']" in fake_models.last_prompt
+    assert "Breakthrough Pass C" in fake_models.last_prompt
+    assert "official English" in fake_models.last_prompt or "crisp, practical English" in fake_models.last_prompt
+
+    # Verify duplicate trailing user message in chat_history is stripped
+    fake_models.reply_text = "Use Counter Target on Messi."
+    reply = engine.analyze_squad_and_chat(
+        manager_id="m1",
+        player_ids=["p1"],
+        user_query="Should I use Counter Target?",
+        chat_history=[
+            {"role": "assistant", "content": "Hello coach."},
+            {"role": "user", "content": "Should I use Counter Target?"},
+        ],
+        language="bn_en",
+    )
+    assert reply == "Use Counter Target on Messi."
+    assert fake_models.last_prompt.count("Should I use Counter Target?") == 1
+
+
+def test_fastapi_endpoints(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "api_test.db")
+    _seed_test_db(db_path)
+    monkeypatch.setattr(api, "DB_PATH", db_path)
+
+    client = TestClient(api.app)
+
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["db_players"] == 2
+    assert h.json()["db_managers"] == 1
+
+    players = client.get("/api/players?q=Messi&include_index=false")
+    assert players.status_code == 200
+    assert players.json()["items"][0]["name"] == "Lionel Messi"
+
+    # Save -> List -> Load -> Delete squad
+    save_res = client.post(
+        "/api/squads",
+        json={
+            "name": "Weekend League XI",
+            "manager_id": "m1",
+            "formation": "4-2-1-3",
+            "playstyle": "Long Ball Counter",
+            "slots": [
+                {
+                    "slot_index": 7,
+                    "role_group": "XI",
+                    "assigned_position": "AMF",
+                    "player_id": "p1",
+                    "custom_skills": ["Through Passing"],
+                }
+            ],
+        },
+    )
+    assert save_res.status_code == 200
+    squad_id = save_res.json()["id"]
+
+    loaded = client.get(f"/api/squads/{squad_id}")
+    assert loaded.status_code == 200
+    assert loaded.json()["name"] == "Weekend League XI"
+    assert loaded.json()["players"][0]["id"] == "p1"
+
+    diag = client.post(
+        "/api/analyze/diagnostics",
+        json={"manager_id": "m1", "player_ids": ["p1", "p2"]},
+    )
+    assert diag.status_code == 200
+    assert diag.json()["recommended_manager_playstyle"] == "Long Ball Counter"
+
+    deleted = client.delete(f"/api/squads/{squad_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True

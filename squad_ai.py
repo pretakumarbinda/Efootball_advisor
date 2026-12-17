@@ -1,46 +1,271 @@
+"""AI Tactical Coach & Squad Analysis Engine for eFootball."""
+
+from __future__ import annotations
+
 import json
+import math
 import os
-import sqlite3
+import re
 import time
-import chromadb
-from chromadb.utils import embedding_functions
+from collections import Counter
+from typing import Any
+
 from google import genai
+from google.genai import types
 from google.genai.errors import ClientError, ServerError
 
-DB_PATH = "efootball.db"
+from efootball_store import (
+    DEFAULT_DB_PATH,
+    get_or_fetch_manager,
+    get_players_by_ids,
+)
+
 KB_MD_PATH = "tactics_kb.md"
+YOUTUBE_JSON_PATH = "youtube_knowledge.json"
 CHROMA_PATH = "chroma_efootball_kb"
+
+PLAYSTYLE_KEYS = {
+    "long_ball_counter": "Long Ball Counter",
+    "quick_counter": "Quick Counter",
+    "possession_game": "Possession Game",
+    "out_wide": "Out Wide",
+    "long_ball": "Long Ball",
+}
+
+KEY_STAT_NAMES = [
+    "offensiveAwareness",
+    "finishing",
+    "kickingPower",
+    "curl",
+    "heading",
+    "jump",
+    "speed",
+    "acceleration",
+    "ballControl",
+    "dribbling",
+    "tightPossession",
+    "lowPass",
+    "loftedPass",
+    "physicalContact",
+    "balance",
+    "stamina",
+    "defensiveAwareness",
+    "ballWinning",
+    "defensiveEngagement",
+    "aggression",
+    "gkAwareness",
+    "gkCatching",
+    "gkParrying",
+    "gkReflexes",
+    "gkReach",
+]
+
+
+def _tokenize(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+class TacticalKnowledgeBase:
+    """Lightweight BM25 section retriever over tactics_kb.md and cleaned video summaries."""
+
+    def __init__(
+        self,
+        kb_md_path: str = KB_MD_PATH,
+        youtube_json_path: str = YOUTUBE_JSON_PATH,
+    ):
+        self.kb_md_path = kb_md_path
+        self.youtube_json_path = youtube_json_path
+        self.sections: list[dict[str, str]] = []
+        self._doc_tokens: list[list[str]] = []
+        self._idf: dict[str, float] = {}
+        self.reload()
+
+    def _split_markdown_sections(self, md_text: str) -> list[dict[str, str]]:
+        lines = md_text.splitlines()
+        sections: list[dict[str, str]] = []
+        current_title = "General Tactics"
+        current_lines: list[str] = []
+
+        for line in lines:
+            if line.startswith("## ") or line.startswith("### "):
+                content = "\n".join(current_lines).strip()
+                if content:
+                    sections.append(
+                        {"title": current_title, "content": content, "source": self.kb_md_path}
+                    )
+                current_title = line.lstrip("#").strip()
+                current_lines = [line]
+            else:
+                current_lines.append(line)
+
+        tail = "\n".join(current_lines).strip()
+        if tail:
+            sections.append(
+                {"title": current_title, "content": tail, "source": self.kb_md_path}
+            )
+        return sections
+
+    def reload(self) -> None:
+        sections: list[dict[str, str]] = []
+        if os.path.exists(self.kb_md_path):
+            with open(self.kb_md_path, "r", encoding="utf-8") as f:
+                md_text = f.read().strip()
+            if md_text:
+                sections.extend(self._split_markdown_sections(md_text))
+
+        # Only include distilled tactical summaries from youtube_knowledge.json (never noisy raw lyrics/commentary)
+        if os.path.exists(self.youtube_json_path):
+            try:
+                with open(self.youtube_json_path, "r", encoding="utf-8") as f:
+                    yt_items = json.load(f)
+                if isinstance(yt_items, list):
+                    for item in yt_items:
+                        summary = (item.get("summary_notes") or "").strip()
+                        if summary:
+                            title = item.get("title") or "YouTube Tactical Notes"
+                            sections.append(
+                                {
+                                    "title": f"Video Notes: {title}",
+                                    "content": summary,
+                                    "source": item.get("url") or self.youtube_json_path,
+                                }
+                            )
+            except Exception:
+                pass
+
+        self.sections = sections
+        self._doc_tokens = [
+            _tokenize(f"{sec['title']} {sec['content']}") for sec in sections
+        ]
+        doc_freq: Counter[str] = Counter()
+        for tokens in self._doc_tokens:
+            doc_freq.update(set(tokens))
+        n_docs = max(len(self._doc_tokens), 1)
+        self._idf = {
+            tok: math.log(1 + (n_docs - df + 0.5) / (df + 0.5))
+            for tok, df in doc_freq.items()
+        }
+
+    def retrieve(self, query: str, n_results: int = 5) -> str:
+        if not self.sections:
+            return "tactics_kb.md not found — use core eFootball tactical knowledge."
+
+        q_tokens = _tokenize(query)
+        if not q_tokens:
+            selected = self.sections[:n_results]
+        else:
+            avg_dl = sum(len(t) for t in self._doc_tokens) / max(len(self._doc_tokens), 1)
+            k1, b = 1.5, 0.75
+            scored: list[tuple[float, int]] = []
+            for idx, doc_tokens in enumerate(self._doc_tokens):
+                tf = Counter(doc_tokens)
+                dl = len(doc_tokens) or 1
+                score = 0.0
+                for qt in q_tokens:
+                    if qt not in tf:
+                        continue
+                    freq = tf[qt]
+                    idf = self._idf.get(qt, 0.0)
+                    score += idf * (freq * (k1 + 1)) / (
+                        freq + k1 * (1 - b + b * (dl / avg_dl))
+                    )
+                scored.append((score, idx))
+            scored.sort(key=lambda pair: pair[0], reverse=True)
+            selected = [self.sections[idx] for _, idx in scored[:n_results]]
+
+        return "\n\n---\n\n".join(
+            f"[{sec['title']}]\n{sec['content']}" for sec in selected
+        )
+
+
+def compute_squad_diagnostics(
+    manager: dict[str, Any] | None,
+    players: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute deterministic squad health metrics and manager playstyle ranking."""
+    best_playstyles: list[dict[str, Any]] = []
+    if manager:
+        for col, label in PLAYSTYLE_KEYS.items():
+            best_playstyles.append({"playstyle": label, "rating": manager.get(col) or 0})
+        best_playstyles.sort(key=lambda x: x["rating"], reverse=True)
+
+    pos_counts: Counter[str] = Counter()
+    style_counts: Counter[str] = Counter()
+    total_ovr = 0
+    for p in players:
+        pos_counts[p.get("position") or "UNK"] += 1
+        style_counts[p.get("playing_style") or "No Style"] += 1
+        total_ovr += p.get("ovr") or 0
+
+    warnings: list[str] = []
+    if len(players) < 11:
+        warnings.append(
+            f"Squad currently has {len(players)} player(s); select at least 11 for a full Starting XI."
+        )
+    if pos_counts.get("GK", 0) == 0:
+        warnings.append("No Goalkeeper (GK) in squad.")
+    if (pos_counts.get("CB", 0) + pos_counts.get("LB", 0) + pos_counts.get("RB", 0)) < 3:
+        warnings.append("Fewer than 3 defenders (CB/LB/RB) selected.")
+    if style_counts.get("Destroyer", 0) >= 2 and style_counts.get("Build Up", 0) == 0:
+        warnings.append("Multiple Destroyer CBs without a Build Up CB may leave space behind.")
+
+    return {
+        "player_count": len(players),
+        "avg_ovr": round(total_ovr / len(players), 1) if players else 0.0,
+        "position_counts": dict(pos_counts),
+        "style_counts": dict(style_counts),
+        "manager_playstyle_ranking": best_playstyles,
+        "recommended_manager_playstyle": best_playstyles[0]["playstyle"] if best_playstyles else None,
+        "warnings": warnings,
+    }
+
+
+def _language_instruction(language: str) -> str:
+    if language == "en":
+        return (
+            "Write all advice clearly in crisp, practical English using official eFootball "
+            "terminology (Goal Poacher, Anchorman, One-touch Pass, Match-up, etc.)."
+        )
+    return (
+        "Write clear, natural Bengali + English mixed coaching advice (real Bengali script "
+        "with official English eFootball terms like Goal Poacher, Anchorman, One-touch Pass, "
+        "Double Touch, Match-up — never Banglish)."
+    )
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
 
 
 class EFootballSquadAI:
-    def __init__(self, api_key: str | None = None):
-        key = api_key or os.getenv("GEMINI_API_KEY")
+    def __init__(
+        self,
+        api_key: str | None = None,
+        db_path: str = DEFAULT_DB_PATH,
+    ):
+        key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
         if not key:
-            raise ValueError("GEMINI_API_KEY পাওয়া যায়নি! Environment variable বা UI-তে API Key দাও।")
+            raise ValueError(
+                "GEMINI_API_KEY not found! Set GEMINI_API_KEY or enter it in the UI."
+            )
 
+        self.db_path = db_path
         self.client = genai.Client(api_key=key)
         self.models = self._get_available_models()
-
-        # ChromaDB (Local Vector Store) সেটআপ
-        self.chroma_client = chromadb.PersistentClient(path=CHROMA_PATH)
-        self.embed_fn = embedding_functions.DefaultEmbeddingFunction()
-        self.collection = self.chroma_client.get_or_create_collection(
-            name="efootball_tactics",
-            embedding_function=self.embed_fn
-        )
-
-        # tactics_kb.md থেকে ক্লিন নলেজ ইনডেক্স করা
-        self._sync_tactics_kb()
+        self.kb = TacticalKnowledgeBase()
 
     def _get_available_models(self) -> list[str]:
         preferred_order = [
-            "gemini-3.8-flash",
-            "gemini-3.8-flash-lite",
-            "gemini-3.8-pro",
-            "gemini-3.0-flash",
             "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
         ]
-        available = []
+        available: list[str] = []
         try:
             for m in self.client.models.list():
                 name = getattr(m, "name", "")
@@ -56,107 +281,28 @@ class EFootballSquadAI:
             if "gemini" in m and "embedding" not in m and m not in ordered:
                 ordered.append(m)
 
-        return ordered if ordered else ["gemini-3.8-flash"]
+        return ordered if ordered else ["gemini-2.5-flash"]
 
-    def _split_markdown_sections(self, md_text: str) -> list[dict]:
-        """Markdown হেডিং অনুযায়ী পরিষ্কার সেকশন তৈরি করে।"""
-        lines = md_text.splitlines()
-        sections = []
-        current_title = "General Tactics"
-        current_lines = []
+    def retrieve_tactics(self, query: str, n_results: int = 5) -> str:
+        return self.kb.retrieve(query, n_results=n_results)
 
-        for line in lines:
-            if line.startswith("## ") or line.startswith("### "):
-                content = "\n".join(current_lines).strip()
-                if content:
-                    sections.append({"title": current_title, "content": content})
-                current_title = line.lstrip("#").strip()
-                current_lines = [line]
-            else:
-                current_lines.append(line)
+    def get_manager_details(self, manager_id: str) -> dict[str, Any] | None:
+        return get_or_fetch_manager(str(manager_id), db_path=self.db_path)
 
-        tail = "\n".join(current_lines).strip()
-        if tail:
-            sections.append({"title": current_title, "content": tail})
+    def get_players_details(self, player_ids: list[str]) -> list[dict[str, Any]]:
+        return get_players_by_ids(player_ids, db_path=self.db_path)
 
-        return sections
+    def _build_squad_context(
+        self,
+        manager: dict[str, Any] | None,
+        players: list[dict[str, Any]],
+        squad_slots: list[dict[str, Any]] | None = None,
+    ) -> str:
+        lines: list[str] = []
+        slot_by_pid = {
+            str(s.get("player_id")): s for s in (squad_slots or []) if s.get("player_id")
+        }
 
-    def _sync_tactics_kb(self):
-        if not os.path.exists(KB_MD_PATH):
-            return
-
-        with open(KB_MD_PATH, "r", encoding="utf-8") as f:
-            md_text = f.read().strip()
-
-        if not md_text:
-            return
-
-        sections = self._split_markdown_sections(md_text)
-        desired_ids = {f"kb_sec_{i}" for i in range(len(sections))}
-
-        existing = self.collection.get(include=[])
-        existing_ids = set(existing.get("ids") or [])
-
-        # পুরোনো YouTube chunk বা অব্যবহৃত সেকশন ID মুছে ফেলা
-        stale_ids = [eid for eid in existing_ids if eid not in desired_ids]
-        if stale_ids:
-            self.collection.delete(ids=stale_ids)
-
-        docs, ids, metadatas = [], [], []
-        for i, sec in enumerate(sections):
-            docs.append(sec["content"])
-            ids.append(f"kb_sec_{i}")
-            metadatas.append({"source": KB_MD_PATH, "section": sec["title"]})
-
-        if ids:
-            self.collection.upsert(documents=docs, ids=ids, metadatas=metadatas)
-
-    def retrieve_tactics(self, query: str, n_results: int = 4) -> str:
-        if self.collection.count() == 0:
-            return "tactics_kb.md পাওয়া যায়নি (সাধারণ eFootball ট্যাকটিক্যাল নীতি ব্যবহার করো)।"
-
-        results = self.collection.query(
-            query_texts=[query],
-            n_results=min(n_results, self.collection.count())
-        )
-        docs = results.get("documents", [[]])[0]
-        metas = results.get("metadatas", [[]])[0]
-
-        if not docs:
-            return ""
-
-        formatted = []
-        for doc, meta in zip(docs, metas):
-            sec_title = meta.get("section", "Tactical Guide") if isinstance(meta, dict) else "Tactical Guide"
-            formatted.append(f"[{sec_title}]\n{doc}")
-        return "\n\n---\n\n".join(formatted)
-
-    def get_manager_details(self, manager_id: str) -> dict | None:
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM managers WHERE id = ?", (str(manager_id),))
-        row = cur.fetchone()
-        conn.close()
-        return dict(row) if row else None
-
-    def get_players_details(self, player_ids: list[str]) -> list[dict]:
-        if not player_ids:
-            return []
-        placeholders = ",".join("?" for _ in player_ids)
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute(f"SELECT * FROM players WHERE id IN ({placeholders})", [str(pid) for pid in player_ids])
-        rows = [dict(r) for r in cur.fetchall()]
-        conn.close()
-
-        order_map = {str(pid): idx for idx, pid in enumerate(player_ids)}
-        rows.sort(key=lambda x: order_map.get(str(x["id"]), 999))
-        return rows
-
-    def _build_squad_context(self, manager: dict | None, players: list[dict]) -> str:
-        lines = []
         if manager:
             lines.append("=== SELECTED MANAGER ===")
             lines.append(
@@ -165,97 +311,77 @@ class EFootballSquadAI:
                 f"QC: {manager.get('quick_counter')}, "
                 f"Possession: {manager.get('possession_game')}, "
                 f"Out Wide: {manager.get('out_wide')}, "
-                f"Long Ball: {manager.get('long_ball')}"
+                f"Long Ball: {manager.get('long_ball')}, "
+                f"Overload: {manager.get('overload')} | "
+                f"Boosts: {manager.get('boosts', manager.get('boosts_json', []))} | "
+                f"Linkups: {manager.get('linkups', manager.get('linkup_json', []))}"
             )
         else:
             lines.append("=== SELECTED MANAGER: None ===")
 
+        diagnostics = compute_squad_diagnostics(manager, players)
+        lines.append(f"\n=== SQUAD DIAGNOSTICS ===\n{json.dumps(diagnostics)}")
+
         lines.append("\n=== SELECTED PLAYERS ===")
         for i, p in enumerate(players, 1):
-            stats_raw = p.get("stats_json") or "{}"
-            skills_raw = p.get("skills_json") or "[]"
-            add_pos_raw = p.get("additional_positions_json") or "[]"
+            pid = str(p.get("id"))
+            stats = p.get("stats") or {}
+            if not stats and p.get("stats_json"):
+                try:
+                    stats = json.loads(p["stats_json"])
+                except Exception:
+                    stats = {}
 
-            try:
-                stats = json.loads(stats_raw)
-            except Exception:
-                stats = {}
+            skills = p.get("skills")
+            if skills is None:
+                try:
+                    skills = json.loads(p.get("skills_json") or "[]")
+                except Exception:
+                    skills = []
 
-            key_stats = {
-                k: stats.get(k) for k in [
-                    "offensiveAwareness", "finishing", "speed", "acceleration",
-                    "ballControl", "dribbling", "tightPossession", "lowPass",
-                    "loftedPass", "physicalContact", "balance", "stamina",
-                    "defensiveAwareness", "ballWinning", "defensiveEngagement",
-                    "gkAwareness", "gkReflexes"
-                ] if stats.get(k) is not None
-            }
+            add_pos = p.get("additional_positions")
+            if add_pos is None:
+                try:
+                    add_pos = json.loads(p.get("additional_positions_json") or "[]")
+                except Exception:
+                    add_pos = []
+
+            key_stats = {k: stats.get(k) for k in KEY_STAT_NAMES if stats.get(k) is not None}
+            slot_meta = slot_by_pid.get(pid, {})
+            custom_skills = slot_meta.get("custom_skills") or []
+            role_group = slot_meta.get("role_group") or ("XI" if i <= 11 else "BENCH")
+            preferred_slot_pos = slot_meta.get("assigned_position") or ""
 
             lines.append(
-                f"{i}. {p.get('name')} (ID: {p.get('id')}) | "
-                f"Base Pos: {p.get('position')} | OVR: {p.get('ovr')} | "
+                f"{i}. {p.get('name')} (ID: {pid}) | Group: {role_group}"
+                + (f" (User Slot Pos: {preferred_slot_pos})" if preferred_slot_pos else "")
+                + f" | Base Pos: {p.get('position')} | OVR: {p.get('ovr')} | "
                 f"Style: {p.get('playing_style') or 'No Style'} | "
-                f"Foot: {p.get('preferred_foot')} (WF Acc: {p.get('weak_foot_accuracy')}) | "
+                f"Height: {p.get('height')}cm, Weight: {p.get('weight')}kg | "
+                f"Foot: {p.get('preferred_foot')} (WF Usage: {p.get('weak_foot_usage')}, WF Acc: {p.get('weak_foot_accuracy')}) | "
+                f"Form: {p.get('form')} | "
                 f"Key Stats: {key_stats} | "
-                f"Skills: {skills_raw} | "
-                f"AddPos: {add_pos_raw}"
+                f"Base Skills: {skills} | "
+                f"User Added Skills: {custom_skills} | "
+                f"AddPos: {add_pos}"
             )
 
         return "\n".join(lines)
 
-    def analyze_squad_and_chat(
-        self,
-        manager_id: str | None,
-        player_ids: list[str],
-        user_query: str,
-        chat_history: list[dict] | None = None
-    ) -> str:
-        manager = self.get_manager_details(manager_id) if manager_id else None
-        players = self.get_players_details(player_ids)
-        squad_context = self._build_squad_context(manager, players)
-
-        tactic_query = f"{manager.get('name', '') if manager else ''} {user_query} efootball formation player training tactics build-up"
-        tactics_context = self.retrieve_tactics(tactic_query)
-
-        history_text = ""
-        if chat_history:
-            recent = chat_history[-6:]
-            history_text = "\n".join(
-                f"{msg['role'].upper()}: {msg['content']}" for msg in recent
-            )
-
-        system_instruction = """
-তুমি একজন অভিজ্ঞ eFootball Tactical Coach ও Squad Builder AI।
-তোমার কাজ হলো ইউজারের সিলেক্ট করা ম্যানেজার, প্লেয়ারদের stats/playstyle/skills এবং Tactical Knowledge Base (`tactics_kb.md`)-এর ভিত্তিতে নিখুঁত, বাস্তবসম্মত ও সহজ ভাষায় (বাংলা + English mixed, not BANGLISH) পরামর্শ দেওয়া।
-
-নিয়মাবলি:
-1. শুধুমাত্র ইউজারের দেওয়া স্কোয়াডের প্লেয়ার ও ম্যানেজারের ভেতর থেকেই Starting XI ও Bench সাজাবে (নতুন কোনো প্লেয়ার নিজের থেকে যোগ করলে তা আলাদাভাবে "Suggested Signings" হিসেবে উল্লেখ করবে)।
-2. Playing Style-এর সামঞ্জস্য (যেমন: Goal Poacher, Hole Player, Anchorman, Build Up, Orchestrator) এবং Weak Foot / Stamina / Key Stats মাথায় রেখে পজিশন ঠিক করবে।
-3. Knowledge Base (`tactics_kb.md`) রেফারেন্স ও প্রস্তাবিত স্কোয়াডের ওপর ভিত্তি করে ইউজারকে জানাবে কীভাবে প্লেয়ারের playstyle/gameplay আরও ভালোভাবে কাজে লাগানো যায়, কী কী Individual Instructions দেওয়া উচিত, এবং কীভাবে ম্যাচের Attack শুরু (build-up ও attack initiation) করা উচিত।
-4. পুরো উত্তর সুন্দর Heading, Bullet Points এবং টেবিল দিয়ে গুছিয়ে দেবে।
-"""
-
-        prompt = f"""{system_instruction}
-
-{squad_context}
-
-=== TACTICAL KNOWLEDGE BASE (tactics_kb.md) ===
-{tactics_context}
-
-=== RECENT CHAT HISTORY ===
-{history_text if history_text else "None"}
-
-=== USER REQUEST ===
-{user_query}
-"""
-
-        last_error = None
+    def _call_gemini(self, prompt: str, json_mode: bool = False) -> str:
+        last_error: Exception | None = None
+        config = (
+            types.GenerateContentConfig(response_mime_type="application/json")
+            if json_mode
+            else None
+        )
         for model_name in self.models:
-            for attempt in range(2):
+            for _ in range(2):
                 try:
                     response = self.client.models.generate_content(
                         model=model_name,
                         contents=prompt,
+                        config=config,
                     )
                     if response.text:
                         return response.text
@@ -265,5 +391,197 @@ class EFootballSquadAI:
                 except ClientError as e:
                     last_error = e
                     break
+        raise last_error if last_error else RuntimeError("No response generated from Gemini.")
 
-        raise last_error if last_error else RuntimeError("কোনো উত্তর তৈরি করা যায়নি।")
+    def analyze_squad_structured(
+        self,
+        manager_id: str | None,
+        player_ids: list[str],
+        language: str = "bn_en",
+        squad_slots: list[dict[str, Any]] | None = None,
+        user_focus: str = "",
+    ) -> dict[str, Any]:
+        """Generate a complete structured tactical blueprint + coaching breakdown."""
+        manager = self.get_manager_details(manager_id) if manager_id else None
+        players = self.get_players_details(player_ids)
+        squad_context = self._build_squad_context(manager, players, squad_slots=squad_slots)
+        diagnostics = compute_squad_diagnostics(manager, players)
+
+        tactic_query = (
+            f"{manager.get('name', '') if manager else ''} "
+            f"{diagnostics.get('recommended_manager_playstyle') or ''} "
+            "formation playing style individual instructions skills when to pass build-up defending"
+        )
+        tactics_context = self.retrieve_tactics(tactic_query, n_results=6)
+        lang_rule = _language_instruction(language)
+
+        prompt = f"""You are an elite eFootball Tactical Coach, Squad Analyst, and Mechanics Instructor.
+{lang_rule}
+
+Analyze the user's manager and squad below using the Tactical Knowledge Base.
+Rules:
+1. Build the Starting XI and Bench strictly from the provided players (and list any missing positional profiles separately under `suggested_signings`).
+2. Recommend the single best Formation (e.g. "4-2-1-3", "4-1-2-3", "4-2-2-2", "4-3-3") and Team Playstyle matching BOTH the Manager's highest proficiencies AND the squad's player styles/stats.
+3. Provide realistic pitch coordinates for every Starting XI player (`x` from 0=left touchline to 100=right touchline; `y` from 0=opponent goal line to 100=your own goal line, so GK is around x=50, y=92, CBs y~76, fullbacks y~72, DMF y~60, CMF y~52, AMF y~38, Wingers y~24, CF y~14).
+4. Respect eFootball's Individual Instructions limit: at most 2 `attacking` instructions and at most 2 `defensive` instructions.
+5. For `player_skill_advice`, check each player's `Base Skills` and `User Added Skills` and NEVER recommend a skill they already have. Recommend up to 5 missing high-impact skills per player plus `progression_focus`.
+6. For `ingame_techniques`, give concrete, actionable eFootball gameplay mechanics:
+   - `how_to_play`: overall match rhythm, spacing, and transitions
+   - `build_up_and_attack`: step-by-step progression from GK/CB through midfield to final third
+   - `when_to_pass`: exact cues for normal 1-2 passes, `Pass-and-Move` (`L1/LB + Pass`), through balls (`Triangle/Y`), and `Stunning Pass`/`Stunning Cross`
+   - `defending_and_pressing`: `Match-up` (`L2/LT`) lanes, Right-Stick switching, and pressing traps
+   - `second_half_plan`: minute 60+ substitutions (`Super-sub`) and stamina management.
+
+Return ONLY valid JSON matching this exact schema:
+{{
+  "best_formation": "string",
+  "alternative_formation": "string",
+  "recommended_playstyle": "string",
+  "playstyle_reasoning": "string",
+  "starting_xi": [
+    {{
+      "player_id": "string",
+      "player_name": "string",
+      "assigned_position": "string",
+      "x": 50,
+      "y": 50,
+      "role_note": "string"
+    }}
+  ],
+  "bench": [
+    {{
+      "player_id": "string",
+      "player_name": "string",
+      "recommended_sub_for": "string",
+      "sub_minute": "string",
+      "reason": "string"
+    }}
+  ],
+  "individual_instructions": {{
+    "attacking": [
+      {{"instruction": "string", "player_name": "string", "reason": "string"}}
+    ],
+    "defensive": [
+      {{"instruction": "string", "player_name": "string", "reason": "string"}}
+    ]
+  }},
+  "player_skill_advice": [
+    {{
+      "player_id": "string",
+      "player_name": "string",
+      "assigned_position": "string",
+      "existing_skills": ["string"],
+      "recommended_add_skills": ["string"],
+      "progression_focus": "string",
+      "why": "string"
+    }}
+  ],
+  "ingame_techniques": {{
+    "how_to_play": "string",
+    "build_up_and_attack": ["string"],
+    "when_to_pass": ["string"],
+    "defending_and_pressing": ["string"],
+    "second_half_plan": "string"
+  }},
+  "suggested_signings": [
+    {{"position": "string", "playing_style": "string", "reason": "string"}}
+  ],
+  "summary_markdown": "string"
+}}
+
+{squad_context}
+
+=== TACTICAL KNOWLEDGE BASE ===
+{tactics_context}
+
+=== EXTRA USER FOCUS ===
+{user_focus or "Full squad optimization: best formation, playstyle, in-game passing & techniques, individual instructions, and per-player skills."}
+"""
+        raw = self._call_gemini(prompt, json_mode=True)
+        cleaned = _strip_json_fences(raw)
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            parsed = {
+                "best_formation": "4-2-1-3",
+                "alternative_formation": "4-1-2-3",
+                "recommended_playstyle": diagnostics.get("recommended_manager_playstyle") or "Long Ball Counter",
+                "playstyle_reasoning": "",
+                "starting_xi": [],
+                "bench": [],
+                "individual_instructions": {"attacking": [], "defensive": []},
+                "player_skill_advice": [],
+                "ingame_techniques": {
+                    "how_to_play": raw,
+                    "build_up_and_attack": [],
+                    "when_to_pass": [],
+                    "defending_and_pressing": [],
+                    "second_half_plan": "",
+                },
+                "suggested_signings": [],
+                "summary_markdown": raw,
+            }
+
+        parsed["diagnostics"] = diagnostics
+        parsed["language"] = language
+        return parsed
+
+    def analyze_squad_and_chat(
+        self,
+        manager_id: str | None,
+        player_ids: list[str],
+        user_query: str,
+        chat_history: list[dict[str, str]] | None = None,
+        language: str = "bn_en",
+        squad_slots: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Conversational eFootball coach grounded in current squad and tactical KB."""
+        manager = self.get_manager_details(manager_id) if manager_id else None
+        players = self.get_players_details(player_ids)
+        squad_context = self._build_squad_context(manager, players, squad_slots=squad_slots)
+
+        tactic_query = (
+            f"{manager.get('name', '') if manager else ''} {user_query} "
+            "efootball formation skills passing individual instructions build-up"
+        )
+        tactics_context = self.retrieve_tactics(tactic_query, n_results=5)
+
+        # Avoid duplicating user_query if caller already appended it to chat_history
+        history_items = list(chat_history or [])
+        if (
+            history_items
+            and history_items[-1].get("role") == "user"
+            and history_items[-1].get("content", "").strip() == user_query.strip()
+        ):
+            history_items = history_items[:-1]
+
+        recent = history_items[-6:]
+        history_text = "\n".join(
+            f"{msg.get('role', 'user').upper()}: {msg.get('content', '')}" for msg in recent
+        )
+
+        lang_rule = _language_instruction(language)
+        system_instruction = f"""You are an experienced eFootball Tactical Coach and Squad Builder AI.
+{lang_rule}
+
+Rules:
+1. Build Starting XI and Bench strictly from the user's selected players (list any missing profiles separately under "Suggested Signings").
+2. Consider Playing Style synergy, Weak Foot, Form, Height, Stats, Additional Positions, Existing Skills, and Manager Boosts/Link-up Play.
+3. Explicitly exclude already-owned skills when recommending Additional Skills (max 5 slots).
+4. Give concrete in-game advice: formation, playstyle, Individual Instructions (max 2 Attacking + 2 Defensive), when to pass (`1-2`, through ball, stunning pass), build-up, and defending (`Match-up`).
+5. Format cleanly with Markdown headings, bullet points, and tables where helpful."""
+
+        prompt = f"""{system_instruction}
+
+{squad_context}
+
+=== TACTICAL KNOWLEDGE BASE ===
+{tactics_context}
+
+=== RECENT CHAT HISTORY ===
+{history_text if history_text else "None"}
+
+=== USER REQUEST ===
+{user_query}
+"""
+        return self._call_gemini(prompt, json_mode=False)

@@ -1,13 +1,17 @@
+"""Collect and optionally distill eFootball YouTube transcripts into tactical notes."""
+
+import argparse
 import json
 import os
 import re
 import time
+
 import yt_dlp
+from google import genai
 from youtube_transcript_api import YouTubeTranscriptApi
 
 OUTPUT_JSON = "youtube_knowledge.json"
 
-# এখানে নতুন eFootball ফরমেশন, প্লেয়ার রিভিউ, ট্রেনিং বা ট্যাকটিক্স ভিডিও/প্লেলিস্টের লিংক যোগ করো
 YOUTUBE_URLS = [
     "https://youtu.be/Fam6kiLXnuA",
     "https://www.youtube.com/watch?v=XySMU7xDg6g",
@@ -16,8 +20,7 @@ YOUTUBE_URLS = [
     "https://www.youtube.com/watch?v=zzu73Sy2DJI",
     "https://www.youtube.com/watch?v=9XooEZldGvM",
     "https://www.youtube.com/watch?v=BkM111_toiE",
-    "https://www.youtube.com/watch?v=7Lm9pj34H68"
-    
+    "https://www.youtube.com/watch?v=7Lm9pj34H68",
 ]
 
 PREFERRED_LANGS = ["en", "en-US", "en-GB", "bn", "hi"]
@@ -45,7 +48,7 @@ def get_video_info(urls: list[str]) -> list[dict]:
                     seen_ids.add(vid_id)
                     videos.append({
                         "id": str(vid_id),
-                        "title": entry.get("title", "Unknown eFootball Video")
+                        "title": entry.get("title", "Unknown eFootball Video"),
                     })
     return videos
 
@@ -64,15 +67,12 @@ def _extract_text_from_fetched(fetched) -> str:
 def fetch_clean_transcript(video_id: str) -> tuple[str | None, str | None]:
     try:
         api = YouTubeTranscriptApi()
-
-        # ১. পছন্দের ভাষায় সরাসরি চেষ্টা
         if hasattr(api, "fetch"):
             try:
                 fetched = api.fetch(video_id, languages=PREFERRED_LANGS)
                 raw_text = _extract_text_from_fetched(fetched)
                 lang_used = getattr(fetched, "language_code", "auto/preferred")
             except Exception:
-                # ২. লিস্ট থেকে যেকোনো অ্যাভেইলেবল ট্রান্সক্রিপ্ট খুঁজে নেওয়া
                 if hasattr(api, "list"):
                     t_list = api.list(video_id)
                     transcript_obj = None
@@ -105,6 +105,20 @@ def fetch_clean_transcript(video_id: str) -> tuple[str | None, str | None]:
         return None, None
 
 
+def summarize_transcript_with_gemini(title: str, transcript: str, api_key: str) -> str:
+    """Extract only concrete eFootball tactical advice, ignoring lyrics/commentary."""
+    client = genai.Client(api_key=api_key)
+    prompt = f"""Extract ONLY actionable eFootball tactical coaching notes (formations, playstyles, individual instructions, skills, progression, passing/defending tips) from this video transcript.
+Ignore match commentary, background song lyrics, and greetings. If there are no tactical tips, return an empty string.
+
+Video Title: {title}
+Transcript:
+{transcript[:12000]}
+"""
+    response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    return (response.text or "").strip()
+
+
 def load_existing_knowledge() -> list[dict]:
     if not os.path.exists(OUTPUT_JSON):
         return []
@@ -116,47 +130,60 @@ def load_existing_knowledge() -> list[dict]:
         return []
 
 
-def main():
+def main(summarize: bool = False):
     if not YOUTUBE_URLS:
-        print("আগে YOUTUBE_URLS লিস্টে নতুন eFootball রিভিউ বা ফরমেশন ভিডিওর লিংক যোগ করো।")
+        print("Add eFootball tactical video URLs to YOUTUBE_URLS first.")
         return
 
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
     existing_data = load_existing_knowledge()
     existing_map = {str(item.get("video_id")): item for item in existing_data if item.get("video_id")}
 
     videos = get_video_info(YOUTUBE_URLS)
-    print(f"Found {len(videos)} unique video(s) from URLs. Already in JSON: {len(existing_map)}\n")
+    print(f"Found {len(videos)} unique video(s). Already in JSON: {len(existing_map)}\n")
 
     added_count = 0
     for i, vid in enumerate(videos, 1):
         vid_id = str(vid["id"])
         print(f"[{i}/{len(videos)}] {vid['title']} ({vid_id})")
 
-        if vid_id in existing_map:
-            print("  ↷ Already saved, skipping.")
-            continue
+        entry = existing_map.get(vid_id)
+        if not entry:
+            text, lang_used = fetch_clean_transcript(vid_id)
+            if text:
+                entry = {
+                    "video_id": vid_id,
+                    "title": vid["title"],
+                    "url": f"https://www.youtube.com/watch?v={vid_id}",
+                    "language": lang_used,
+                    "transcript": text,
+                    "summary_notes": "",
+                }
+                existing_data.append(entry)
+                existing_map[vid_id] = entry
+                added_count += 1
+                print(f"  ✓ Saved [lang: {lang_used}] ({len(text.split())} words)")
+            time.sleep(2.0)
+        else:
+            print("  ↷ Already saved.")
 
-        text, lang_used = fetch_clean_transcript(vid_id)
-        if text:
-            entry = {
-                "video_id": vid_id,
-                "title": vid["title"],
-                "url": f"https://www.youtube.com/watch?v={vid_id}",
-                "language": lang_used,
-                "transcript": text
-            }
-            existing_data.append(entry)
-            existing_map[vid_id] = entry
-            added_count += 1
-            print(f"  ✓ Saved [lang: {lang_used}] ({len(text.split())} words)")
-
-        time.sleep(3.0)
+        if summarize and api_key and entry and not entry.get("summary_notes") and entry.get("transcript"):
+            try:
+                entry["summary_notes"] = summarize_transcript_with_gemini(
+                    entry.get("title", ""), entry["transcript"], api_key
+                )
+                print("  ✓ Distilled summary_notes via Gemini")
+            except Exception as e:
+                print(f"  ✗ Summary skipped: {e}")
 
     with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
         json.dump(existing_data, f, indent=2, ensure_ascii=False)
 
-    print(f"\nDone! Newly added: {added_count} | Total transcripts in '{OUTPUT_JSON}': {len(existing_data)}")
+    print(f"\nDone! Newly added: {added_count} | Total in '{OUTPUT_JSON}': {len(existing_data)}")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Collect and summarize eFootball YouTube guides")
+    parser.add_argument("--summarize", action="store_true", help="Distill transcripts using GEMINI_API_KEY")
+    args = parser.parse_args()
+    main(summarize=args.summarize)
