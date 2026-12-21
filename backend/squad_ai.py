@@ -10,7 +10,7 @@ from collections import Counter
 from typing import Any
 
 from google import genai
-from google.genai import types
+from backend.gemini import generate
 
 from backend.efootball_store import (
     DEFAULT_DB_PATH,
@@ -264,7 +264,6 @@ class EFootballSquadAI:
 
         self.db_path = db_path
         self.client = genai.Client(api_key=key)
-        self.model = os.getenv("GEMINI_MODEL") or "gemini-flash-latest"
         self.kb = TacticalKnowledgeBase()
 
     def retrieve_tactics(self, query: str, n_results: int = 5) -> str:
@@ -361,13 +360,7 @@ class EFootballSquadAI:
         return "\n".join(lines)
 
     def _call_gemini(self, prompt: str, json_mode: bool = False) -> str:
-        config = types.GenerateContentConfig(
-            response_mime_type="application/json", response_schema=Report
-        ) if json_mode else None
-        response = self.client.models.generate_content(model=self.model, contents=prompt, config=config)
-        if not response.text:
-            raise RuntimeError("Empty coach response")
-        return response.text
+        return generate(self.client, prompt, json_mode)
 
     def analyze_squad_structured(
         self,

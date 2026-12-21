@@ -381,3 +381,59 @@ def test_full_plan_uses_every_card_once_and_rejects_bad_lineups():
 def test_reviewed_notes_are_searchable():
     context = TacticalKnowledgeBase().retrieve("cursor switching Quick Counter pressure", 3)
     assert "newly selected CB" in context
+
+
+def test_manager_lookup(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "DB_PATH", str(tmp_path / "managers.db"))
+    _seed_test_db(api.DB_PATH)
+    client = TestClient(api.app)
+
+    def search(q):
+        return client.get("/api/managers", params={"q": q}).json()
+
+    assert search("Mikel Arteta")["items"][0]["in_db"]
+    assert search("jose mourinho")["total"] >= 2
+    assert search("Fabio Capelo")["suggested"]
+    assert search("Fabio Capelo")["items"][0]["name"] == "Fabio Capello"
+    assert search("17601312850052")["total"] == 1
+    assert not search("no such manager ever")["items"]
+
+
+def test_gemini_rejected_schema_then_validated_fallback(monkeypatch):
+    from unittest.mock import Mock
+    from google.genai.errors import ClientError
+    from backend.gemini import generate
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    client = Mock()
+    call = client.models.generate_content
+    call.side_effect = [
+        ClientError(404, {"error": {"message": "model not found"}}),
+        ClientError(400, {"error": {"message": "Invalid response schema"}}),
+        SimpleNamespace(text="response"),
+    ]
+    assert generate(client, "squad", True) == "response"
+    first, second, third = [c.kwargs for c in call.call_args_list]
+    assert first["model"] != second["model"]
+    assert third["config"] is None and "player_skill_advice" in third["contents"]
+
+
+@pytest.mark.parametrize("code,reason,hint", [
+    (403, "Permission denied", "permissions"),
+    (429, "Quota", "quota"),
+    (400, "API_KEY_INVALID", "invalid"),
+    (400, "User location is not supported", "location"),
+    (400, "Free tier unavailable", "billing"),
+])
+def test_gemini_failure_is_safe_and_not_retried(tmp_path, monkeypatch, code, reason, hint):
+    from unittest.mock import Mock
+    from google.genai.errors import ClientError
+    monkeypatch.setattr(api, "DB_PATH", str(tmp_path / "errors.db"))
+    _seed_test_db(api.DB_PATH)
+    client = Mock()
+    call = client.models.generate_content
+    call.side_effect = ClientError(code, {"error": {"message": reason + " dummy-secret"}})
+    monkeypatch.setattr("backend.squad_ai.genai.Client", lambda api_key: client)
+    response = TestClient(api.app).post("/api/analyze", json={"api_key": "dummy-secret", "player_ids": ["p1"]})
+    assert response.status_code == code and hint in response.text
+    assert "dummy-secret" not in response.text
+    call.assert_called_once()

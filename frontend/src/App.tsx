@@ -1,3 +1,4 @@
+import { ManagerSearch } from "./components/ManagerSearch";
 import { CoachSetup } from "./components/CoachSetup";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -23,7 +24,6 @@ import {
   fetchDiagnostics,
   fetchFilters,
   fetchHealth,
-  fetchManager,
   fetchPlayer,
   listSavedSquads,
   loadSavedSquad,
@@ -107,8 +107,6 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string>("");
 
   // Managers
-  const [managers, setManagers] = useState<Manager[]>([]);
-  const [managerQuery, setManagerQuery] = useState("");
   const [selectedManager, setSelectedManager] = useState<Manager | null>(null);
 
   // Players Catalog
@@ -195,25 +193,17 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Load Managers
+  // Initial default only. Never overwrite a manager selected during loading.
   useEffect(() => {
-    let current = true;
-    const timer = setTimeout(() => {
-      searchManagers(managerQuery, 40)
-        .then((res) => {
-          if (!current) return;
-          setManagers(res.items);
-          if (!selectedManager && !managerQuery && res.items[0]?.in_db) {
-            const arteta = res.items.find((m) =>
-              m.name.toLowerCase().includes("arteta")
-            );
-            setSelectedManager(arteta || res.items[0]);
-          }
-        })
-        .catch(() => {});
-    }, 200);
-    return () => { current = false; clearTimeout(timer); };
-  }, [managerQuery, selectedManager]);
+    let active = true;
+    searchManagers("", 40).then(({ items }) => {
+      if (!active) return;
+      const cached = items.filter(m => m.in_db);
+      const initial = cached.find(m => m.name.toLowerCase().includes("arteta")) ?? cached[0];
+      if (initial) setSelectedManager(current => current ?? initial);
+    }).catch(() => setErrorBanner("Could not load managers. Try the manager search."));
+    return () => { active = false; };
+  }, []);
 
   // Load Catalog Players
   const loadCatalog = useCallback(async (signal: AbortSignal) => {
@@ -258,23 +248,6 @@ export default function App() {
       .catch(() => {});
     return () => { current = false; };
   }, [selectedManager, allSquadPlayerIds]);
-
-  const handleSelectManager = async (mgrId: string) => {
-    const found = managers.find((m) => m.id === mgrId);
-    if (found && found.in_db) {
-      setPlaystyle("");
-      setSelectedManager(found);
-      return;
-    }
-    try {
-      const fullMgr = await fetchManager(mgrId);
-      setPlaystyle("");
-      setSelectedManager(fullMgr);
-      setManagers((prev) => [fullMgr, ...prev.filter((m) => m.id !== mgrId)]);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to load manager");
-    }
-  };
 
   const ensureFullPlayer = async (p: Player): Promise<Player> => {
     if (p.in_db && p.stats && Object.keys(p.stats).length > 0) {
@@ -694,32 +667,11 @@ export default function App() {
               </div>
             </div>
 
-            <div className="w-full sm:w-64 space-y-1.5">
-              <input
-                type="text"
-                value={managerQuery}
-                onChange={(e) => setManagerQuery(e.target.value)}
-                placeholder="Search managers by name or ID"
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400"
-              />
-              <select
-                value={selectedManager?.id ?? ""}
-                onChange={(e) => handleSelectManager(e.target.value)}
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-400"
-              >
-                <option value="" disabled>Select a manager</option>
-                {selectedManager && !managers.some(m => m.id === selectedManager.id) &&
-                  <option value={selectedManager.id}>{selectedManager.name}</option>}
-                {managers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                    {m.in_db
-                      ? ` (LBC:${m.long_ball_counter} QC:${m.quick_counter} Poss:${m.possession_game})`
-                      : " [Load profile]"}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <ManagerSearch selected={selectedManager} onSelect={manager => {
+              setPlaystyle("");
+              setSelectedManager(manager);
+              setErrorBanner("");
+            }} />
           </div>
 
           {/* Saved Squads Controls */}

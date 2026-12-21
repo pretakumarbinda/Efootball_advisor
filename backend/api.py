@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import uuid
+import unicodedata
+from difflib import SequenceMatcher
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -28,6 +30,7 @@ from backend.efootball_store import (
     parse_player_row,
 )
 from google.genai.errors import ClientError
+from backend.gemini import rejection
 from backend.squad_ai import IncompleteSquad, EFootballSquadAI, compute_squad_diagnostics
 
 DB_PATH = os.getenv("EFOOTBALL_DB_PATH", DEFAULT_DB_PATH)
@@ -193,65 +196,55 @@ def get_filters():
     }
 
 
+def _manager_name(name: str) -> str:
+    folded = unicodedata.normalize("NFKD", name.casefold())
+    return " ".join("".join(c for c in folded if not unicodedata.combining(c)).split())
+
+
 @app.get("/api/managers")
 def list_managers(
     q: str = Query(default=""),
     limit: int = Query(default=40, ge=1, le=200),
     include_index: bool = Query(default=True),
 ):
-    query_clean = q.strip()
+    query = _manager_name(q)
     conn = init_db(DB_PATH)
     try:
-        if query_clean:
-            like = f"%{query_clean}%"
-            rows = conn.execute(
-                "SELECT * FROM managers WHERE name LIKE ? OR id LIKE ? ORDER BY MAX(long_ball_counter, quick_counter, possession_game, out_wide, long_ball, overload) DESC, name ASC LIMIT ?",
-                (like, like, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM managers ORDER BY name ASC LIMIT ?", (limit,)
-            ).fetchall()
+        cached = {str(row["id"]): dict(row) for row in conn.execute("SELECT * FROM managers ORDER BY name")}
     finally:
         conn.close()
 
-    results = []
-    seen_ids = set()
-    for r in rows:
-        item = parse_manager_row(dict(r))
-        item["in_db"] = True
-        item["image_src"] = _manager_image_src(str(item["id"]), item.get("image_url"))
-        results.append(item)
-        seen_ids.add(str(item["id"]))
-
-    if include_index and len(results) < limit:
-        ql = query_clean.lower()
-        for idx_item in load_managers_index():
-            mid = str(idx_item["i"])
-            if mid in seen_ids:
-                continue
-            name = idx_item.get("e") or ""
-            if ql in name.lower() or ql in mid:
-                results.append(
-                    {
-                        "id": mid,
-                        "name": name,
-                        "in_db": False,
-                        "possession_game": None,
-                        "quick_counter": None,
-                        "long_ball_counter": None,
-                        "out_wide": None,
-                        "long_ball": None,
-                        "boosts": [],
-                        "linkups": [],
-                        "image_src": _manager_image_src(mid, None),
-                    }
-                )
-                seen_ids.add(mid)
-                if len(results) >= limit:
+    # Search both the profile name and the index spelling for each card.
+    names = {mid: [row["name"]] for mid, row in cached.items()}
+    if include_index:
+        for entry in load_managers_index():
+            names.setdefault(str(entry["i"]), []).append(entry.get("e") or "")
+    matches = []
+    suggestions = []
+    for mid, aliases in names.items():
+        normalized = [_manager_name(name) for name in aliases]
+        if query in mid or any(query in name for name in normalized):
+            matches.append(mid)
+        elif 4 <= len(query) <= 60 and not query.isnumeric():
+            for name in normalized:
+                candidates = [name] if " " in query else name.split()
+                if any(SequenceMatcher(None, query, n).ratio() >= 0.82 for n in candidates):
+                    suggestions.append(mid)
                     break
 
-    return {"items": results, "total": len(results)}
+    ids = matches or suggestions
+    results = []
+    for mid in ids[:limit]:
+        if mid in cached:
+            item = parse_manager_row(cached[mid])
+        else:
+            item = {"id": mid, "name": names[mid][0], "boosts": [], "linkups": [],
+                    "possession_game": None, "quick_counter": None, "long_ball_counter": None,
+                    "out_wide": None, "long_ball": None, "overload": None}
+        item["in_db"] = mid in cached
+        item["image_src"] = _manager_image_src(mid, item.get("image_url"))
+        results.append(item)
+    return {"items": results, "total": len(ids), "suggested": bool(ids and not matches)}
 
 
 @app.get("/api/managers/{manager_id}/image")
@@ -516,9 +509,8 @@ def coach_session(payload: AnalyzeRequest):
     except IncompleteSquad as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ClientError as exc:
-        if exc.code == 429:
-            raise HTTPException(429, "Gemini quota reached. Check AI Studio or try later.") from None
-        raise HTTPException(400, "Gemini rejected the request. Check your key and model access in AI Studio.") from None
+        _, message = rejection(exc)
+        raise HTTPException(exc.code, f"{message} (Gemini {exc.code})") from None
     except Exception:
         raise HTTPException(502, "The coach could not return a usable response. Please retry.") from None
 

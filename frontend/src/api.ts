@@ -47,7 +47,7 @@ export function fetchFilters() {
 
 export function searchManagers(q = "", limit = 50) {
   const params = new URLSearchParams({ q, limit: String(limit), include_index: "true" });
-  return requestJson<{ items: Manager[]; total: number }>(`/api/managers?${params}`);
+  return requestJson<{ items: Manager[]; total: number; suggested: boolean }>(`/api/managers?${params}`);
 }
 
 export function fetchManager(managerId: string) {
