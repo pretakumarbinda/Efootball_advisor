@@ -1,11 +1,30 @@
 """Gemini request compatibility and safe user-facing error messages."""
 import json
 import os
+import time
 
+from httpx import TransportError
 from google.genai import types
-from google.genai.errors import ClientError
+from google.genai.errors import ClientError, ServerError
 
 from backend.report import Report
+
+
+NETWORK_ERRORS = (TransportError, TimeoutError, ConnectionError)
+try:
+    from httpx2 import TransportError as Httpx2TransportError
+except ImportError:
+    pass
+else:
+    NETWORK_ERRORS += (Httpx2TransportError,)
+
+
+class ModelsUnavailable(RuntimeError):
+    pass
+
+
+class EmptyResponse(RuntimeError):
+    pass
 
 
 def rejection(exc: ClientError) -> tuple[str, str]:
@@ -32,19 +51,34 @@ def rejection(exc: ClientError) -> tuple[str, str]:
 
 def generate(client, prompt: str, structured: bool) -> str:
     configured = os.getenv("GEMINI_MODEL", "").strip()
-    model = configured or "gemini-3.1-flash-lite"
+    primary, backup = "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"
+    if not structured:
+        primary, backup = backup, primary
+    model = configured or primary
     config = types.GenerateContentConfig(
         response_mime_type="application/json", response_schema=Report
     ) if structured else None
     # Each fallback is used at most once, only after a rejected request.
+    retried = False
     while True:
         try:
             response = client.models.generate_content(model=model, contents=prompt, config=config)
             break
+        except ServerError as exc:
+            if retried or exc.code not in (500, 502, 503, 504):
+                raise
+            retried = True
+            time.sleep(1)
+            if not configured:
+                model = backup
+            continue
         except ClientError as exc:
             reason, _ = rejection(exc)
-            if reason == "model" and not configured and model != "gemini-flash-latest":
-                model = "gemini-flash-latest"
+            if reason == "model" and not configured:
+                if model == backup:
+                    raise ModelsUnavailable from None
+                model = backup
+                retried = True
                 continue
             if reason == "format" and config is not None:
                 # Some backends reject complex schemas. Keep the same validation locally.
@@ -54,5 +88,5 @@ def generate(client, prompt: str, structured: bool) -> str:
                 continue
             raise
     if not response.text:
-        raise RuntimeError("Empty coach response")
+        raise EmptyResponse("Empty coach response")
     return response.text

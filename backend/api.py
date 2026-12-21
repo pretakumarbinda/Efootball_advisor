@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 import unicodedata
@@ -29,8 +30,9 @@ from backend.efootball_store import (
     parse_manager_row,
     parse_player_row,
 )
-from google.genai.errors import ClientError
-from backend.gemini import rejection
+from google.genai.errors import ClientError, ServerError
+from backend.gemini import EmptyResponse, rejection
+from backend.positions import PRESETS, assign, candidates, full_positions
 from backend.squad_ai import IncompleteSquad, EFootballSquadAI, compute_squad_diagnostics
 
 DB_PATH = os.getenv("EFOOTBALL_DB_PATH", DEFAULT_DB_PATH)
@@ -388,6 +390,20 @@ def list_saved_squads():
 
 @app.post("/api/squads")
 def save_squad(payload: SquadSaveRequest):
+    preset = PRESETS.get(payload.formation)
+    starters = [s for s in payload.slots if s.role_group == "XI"]
+    cards = {p["id"]: p for p in get_players_by_ids([s.player_id for s in starters], db_path=DB_PATH)}
+    if not preset or len(set(s.slot_index for s in starters)) != len(starters) or (
+            len(set(s.player_id for s in payload.slots)) != len(payload.slots)):
+        raise HTTPException(400, "Check formation, duplicate cards and slots.")
+    for slot in starters:
+        card = cards.get(slot.player_id)
+        if not card or not 0 <= slot.slot_index < len(preset):
+            raise HTTPException(400, "Missing card or invalid slot.")
+        pos = preset[slot.slot_index]["pos"]
+        if pos not in full_positions(card):
+            raise HTTPException(400, f"{card['name']} lacks full proficiency at {pos}. Use Arrange by proficiency.")
+        slot.assigned_position = pos
     squad_id = payload.id or str(uuid.uuid4())[:8]
     timestamp = now_iso()
     slots_serialized = json.dumps([s.model_dump() for s in payload.slots])
@@ -486,6 +502,40 @@ def delete_saved_squad(squad_id: str):
 # --- AI Tactical Analysis & Diagnostics ---
 
 
+class ArrangeRequest(BaseModel):
+    formation: str | None = None
+    slots: list[SquadSlotInput]
+
+
+@app.post("/api/arrange")
+def arrange_squad(payload: ArrangeRequest):
+    slots = {s.player_id: s for s in payload.slots}
+    if not slots or len(slots) != len(payload.slots):
+        raise HTTPException(400, "Choose distinct cards for the squad.")
+    cards = {p["id"]: p for p in get_players_by_ids(list(slots), db_path=DB_PATH)}
+    if cards.keys() != slots.keys():
+        raise HTTPException(400, "One or more card profiles could not be loaded.")
+    if payload.formation is None:
+        shape, picks = next(iter(candidates(cards).items()))
+    elif payload.formation in PRESETS:
+        shape = payload.formation
+        _, picks = assign(cards, shape)
+    else:
+        raise HTTPException(400, "Unknown formation.")
+    indices = dict(picks)
+    result = []
+    bench = 0
+    for pid, slot in slots.items():
+        starter = pid in indices
+        index = indices[pid] if starter else bench
+        pos = PRESETS[shape][index]["pos"] if starter else cards[pid]["position"]
+        result.append(dict(slot.model_dump(), slot_index=index, assigned_position=pos,
+                           role_group="XI" if starter else "BENCH"))
+        if not starter:
+            bench += 1
+    return {"formation": shape, "slots": result}
+
+
 @app.post("/api/analyze/diagnostics")
 def analyze_diagnostics(payload: DiagnosticsRequest):
     manager = (
@@ -511,8 +561,14 @@ def coach_session(payload: AnalyzeRequest):
     except ClientError as exc:
         _, message = rejection(exc)
         raise HTTPException(exc.code, f"{message} (Gemini {exc.code})") from None
-    except Exception:
-        raise HTTPException(502, "The coach could not return a usable response. Please retry.") from None
+    except ServerError as exc:
+        raise HTTPException(503, f"Gemini service error {exc.code}. Please try chat later.") from None
+    except EmptyResponse:
+        raise HTTPException(502, "Gemini returned no text. Try a shorter question.") from None
+    except Exception as exc:
+        # Never log exception text, request bodies or upstream response data.
+        logging.getLogger(__name__).error("Coach failed: %s", type(exc).__name__)
+        raise HTTPException(502, f"Coach processing failed ({type(exc).__name__}).") from None
 
 
 @app.post("/api/analyze")
@@ -540,7 +596,7 @@ def chat_with_coach(payload: ChatRequest):
             language=payload.language,
             squad_slots=[s.model_dump() for s in payload.squad_slots],
         )
-        return {"reply": reply}
+        return {"reply": reply, "source": engine.chat_source}
 
 
 

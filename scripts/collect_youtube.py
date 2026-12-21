@@ -115,7 +115,7 @@ Video Title: {title}
 Transcript:
 {transcript[:12000]}
 """
-    response = client.models.generate_content(model=os.getenv("GEMINI_MODEL", "gemini-flash-latest"), contents=prompt)
+    response = client.models.generate_content(model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"), contents=prompt)
     return (response.text or "").strip()
 
 

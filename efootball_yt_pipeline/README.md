@@ -32,7 +32,7 @@ python3 clean_and_summarize.py
 
 Useful options:
 - `--clean-only` — only clean transcripts and write `data/cleaned_transcripts.txt`
-- `--model gemini-flash-latest` — choose Gemini model
+- `--model gemini-3.1-flash-lite` — choose Gemini model
 
 Outputs:
 - `data/cleaned_transcripts.txt`

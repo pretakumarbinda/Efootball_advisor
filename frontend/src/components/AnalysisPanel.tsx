@@ -38,6 +38,12 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
     if (analysis) setActiveTab("formation");
   }, [analysis]);
 
+  const conversation = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const box = conversation.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [chatMessages, chatLoading, activeTab]);
+
   const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "formation", label: "Formation & XI", icon: <Target className="w-4 h-4" /> },
     { id: "instructions", label: "Instructions", icon: <Sliders className="w-4 h-4" /> },
@@ -81,11 +87,16 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             onClick={() => onApplyAiFormation(analysis)}
             className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400/20 text-amber-300 border border-amber-400/40 hover:bg-amber-400/30"
           >
-            Apply AI XI to Pitch
+            Apply XI to Pitch
           </button>
         )}
       </div>
 
+      {analysis?.notice && !analyzing && (
+        <p role="status" className="bg-amber-400/10 px-5 py-3 text-sm text-amber-200">
+          {analysis.notice}
+        </p>
+      )}
       <div className="p-5">
         {analyzing && (
           <div className="py-12 text-center text-slate-300">
@@ -178,7 +189,9 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
                           {sub.player_name}
                         </span>
                         <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-                          Sub for {sub.recommended_sub_for} • {sub.sub_minute}
+                          {sub.cover_position
+                            ? `Cover ${sub.cover_position} for ${sub.recommended_sub_for} • ${sub.sub_minute}`
+                            : "Formation change required"}
                         </span>
                       </div>
                       <p className="text-xs text-slate-300 mt-1">{sub.reason}</p>
@@ -370,7 +383,7 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
 
         {activeTab === "chat" && (
           <div className="space-y-4">
-            <div className="max-h-96 overflow-y-auto space-y-3 pr-1">
+            <div ref={conversation} aria-live="polite" className="max-h-96 overflow-y-auto space-y-3 pr-1">
               {chatMessages.length === 0 && (
                 <div className="text-xs text-slate-400 py-6 text-center">
                   Ask anything about your squad—e.g. &ldquo;How do I stop LBC ping-pong counters with this midfield?&rdquo; or &ldquo;Should I start Gullit at CF or AMF?&rdquo;
@@ -386,9 +399,13 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
                   }`}
                 >
                   <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 mb-1">
-                    {msg.role === "user" ? "You" : "AI Tactical Coach"}
+                    {msg.role === "user" ? "You" : msg.source === "local" ? "Local coach" : "AI Tactical Coach"}
                   </div>
                   {msg.content}
+                  {msg.source === "local" && idx === chatMessages.length - 1 && idx > 0 && (
+                    <button className="block mt-3 text-emerald-300 font-bold" disabled={chatLoading}
+                      onClick={() => onSendChat(chatMessages[idx-1].content)}>Try Gemini again</button>
+                  )}
                 </div>
               ))}
               {chatLoading && (

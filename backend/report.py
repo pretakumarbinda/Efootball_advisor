@@ -1,14 +1,11 @@
 """Shared pitch geometry and Gemini structured output contract."""
 
-import json
 import re
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ROOT = Path(__file__).resolve().parents[1]
-PRESETS = json.loads((ROOT / "frontend/src/formations.json").read_text())
+from backend.positions import PRESETS, full_positions, starter_count
 
 
 class Starter(BaseModel):
@@ -92,7 +89,7 @@ def materialize(report, players, slots):
     xi, bench = data["starting_xi"], data["bench"]
     training = data["player_skill_advice"]
     preset = PRESETS.get(report.best_formation)
-    if not preset or len(xi) != min(11, len(cards)) or len({s["slot_index"] for s in xi}) != len(xi):
+    if not preset or len(xi) != starter_count(players) or len({s["slot_index"] for s in xi}) != len(xi):
         raise ValueError("Invalid formation")
     for group in (xi + bench, training):
         if len(group) != len(cards) or {s["player_id"] for s in group} != set(cards):
@@ -104,8 +101,8 @@ def materialize(report, players, slots):
     for item in xi:
         slot = preset[item["slot_index"]]
         pid = item["player_id"]
-        if slot["pos"] == "GK" and cards[pid]["position"] != "GK":
-            raise ValueError("Outfield player in goal")
+        if slot["pos"] not in full_positions(cards[pid]):
+            raise ValueError("Card lacks full position proficiency")
         positions[pid] = slot["pos"]
         item.update(assigned_position=slot["pos"], x=slot["x"], y=slot["y"])
     xi.sort(key=lambda item: item["slot_index"])
