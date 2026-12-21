@@ -321,7 +321,10 @@ def test_coach_errors_and_chat(tmp_path, monkeypatch):
     body = {"player_ids": ["p1"], "user_focus": "Wide attacks"}
     assert client.post("/api/analyze", json=body).status_code == 400
     body["api_key"] = "dummy-secret"
-    assert client.post("/api/analyze", json=body).status_code == 502
+    recovered = client.post("/api/analyze", json=body)
+    assert recovered.status_code == 200
+    assert "Local plan only" in recovered.json()["notice"]
+    assert recovered.json()["starting_xi"][0]["player_id"] == "p1"
     assert "Wide attacks" in models.last_prompt
     assert "dummy-secret" not in models.last_prompt
     body["user_query"] = "How to train?"
@@ -437,3 +440,64 @@ def test_gemini_failure_is_safe_and_not_retried(tmp_path, monkeypatch, code, rea
     assert response.status_code == code and hint in response.text
     assert "dummy-secret" not in response.text
     call.assert_called_once()
+
+
+def test_short_ids_and_missing_training_keep_gemini_advice(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "short.db")
+    _seed_test_db(db_path)
+    models = _FakeModels(json.dumps({
+        "best_formation": "4213", "recommended_playstyle": "Long Ball Counter",
+        "playstyle_reasoning": "Manager rating", "captain_plan": "Maldini",
+        "starting_xi": [
+            {"slot_index": 7, "player_id": "C1", "role_note": "Play between lines"},
+            {"slot_index": 2, "player_id": "C2", "role_note": "Track runs"}],
+        "player_skill_advice": [
+            {"player_id": "C1", "recommended_add_skills": ["Double Touch", "Heading"],
+             "progression_focus": "Acceleration", "why": "Break away."},
+            {"player_id": "unknown", "recommended_add_skills": [],
+             "progression_focus": "Ignore", "why": "Ignore"}],
+        "individual_instructions": {"attacking": [], "defensive": []},
+        "ingame_techniques": {"how_to_play": "Use the pivot", "build_up_and_attack": [],
+            "when_to_pass": [], "defending_and_pressing": [], "second_half_plan": "Hold",
+            "opponent_plans": ["A", "B", "C"]},
+    }))
+    monkeypatch.setattr("backend.squad_ai.genai.Client", lambda api_key: SimpleNamespace(models=models))
+    engine = EFootballSquadAI("dummy", db_path)
+    result = engine.analyze_squad_structured("m1", ["p1", "p2"])
+    assert "(ID: C1)" in models.last_prompt
+    assert result["starting_xi"][0]["player_id"] == "p2"
+    assert result["ingame_techniques"]["how_to_play"] == "Use the pivot"
+    assert "missing training" in result["notice"]
+    assert result["player_skill_advice"][0]["recommended_add_skills"] == ["Heading"]
+    assert result["player_skill_advice"][1]["player_id"] == "p2"
+
+
+@pytest.mark.parametrize("raw", ["", "incomplete {", '{"starting_xi": []}', "null"])
+def test_fallback_lineup_is_legal_and_labeled(raw):
+    from backend.recovery import recover
+    from backend.report import PRESETS
+    players = [{"id": str(i), "name": f"Player {i}", "position": slot["pos"]}
+               for i, slot in enumerate(PRESETS["4-3-3"] + [{"pos": "GK"}, {"pos": "CF"}])]
+    result = recover(raw, players, [], "Quick Counter")
+    assert "Local plan only" in result["notice"]
+    assert len(result["starting_xi"]) == 11
+    assert result["starting_xi"][0]["assigned_position"] == "GK"
+    assert len(result["bench"]) == 2
+    assert len(result["player_skill_advice"]) == len(players)
+    assert {p["player_id"] for p in result["starting_xi"] + result["bench"]} == {p["id"] for p in players}
+
+
+def test_gemini_outage_recovers_without_exposing_details(tmp_path, monkeypatch):
+    from google.genai.errors import ServerError
+    db_path = str(tmp_path / "outage.db")
+    _seed_test_db(db_path)
+    engine = EFootballSquadAI("dummy", db_path)
+
+    def unavailable(*args, **kwargs):
+        raise ServerError(503, {"error": {"message": "sensitive provider text"}})
+
+    monkeypatch.setattr(engine, "_call_gemini", unavailable)
+    result = engine.analyze_squad_structured("m1", ["p1", "p2"])
+    assert "Gemini service error 503" in result["notice"]
+    assert "sensitive provider text" not in json.dumps(result)
+    assert result["recommended_playstyle"] == "Long Ball Counter"

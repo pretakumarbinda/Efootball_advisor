@@ -925,7 +925,7 @@ export default function App() {
                         : "bg-slate-950 text-amber-300 border-amber-500/40"
                     }`}
                   >
-                    {showAiPitch ? "Viewing AI Pitch" : "View AI Pitch"}
+                    {showAiPitch ? "Viewing suggested XI" : "View suggested XI"}
                   </button>
                 )}
 

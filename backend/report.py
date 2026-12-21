@@ -84,6 +84,11 @@ def skill_key(name):
     return {"longrangedrive": "longrangecurler"}.get(key, key)
 
 
+def starter_count(players):
+    keepers = sum(p.get("position") == "GK" for p in players)
+    return min(10, len(players) - keepers) + min(1, keepers)
+
+
 def materialize(report, players, slots):
     """Validate roster coverage and supply canonical names, coordinates and owned skills."""
     cards = {str(p["id"]): p for p in players}
@@ -92,7 +97,7 @@ def materialize(report, players, slots):
     xi, bench = data["starting_xi"], data["bench"]
     training = data["player_skill_advice"]
     preset = PRESETS.get(report.best_formation)
-    if not preset or len(xi) != min(11, len(cards)) or len({s["slot_index"] for s in xi}) != len(xi):
+    if not preset or len(xi) != starter_count(players) or len({s["slot_index"] for s in xi}) != len(xi):
         raise ValueError("Invalid formation")
     for group in (xi + bench, training):
         if len(group) != len(cards) or {s["player_id"] for s in group} != set(cards):
@@ -104,8 +109,8 @@ def materialize(report, players, slots):
     for item in xi:
         slot = preset[item["slot_index"]]
         pid = item["player_id"]
-        if slot["pos"] == "GK" and cards[pid]["position"] != "GK":
-            raise ValueError("Outfield player in goal")
+        if (slot["pos"] == "GK") != (cards[pid]["position"] == "GK"):
+            raise ValueError("Invalid goalkeeper assignment")
         positions[pid] = slot["pos"]
         item.update(assigned_position=slot["pos"], x=slot["x"], y=slot["y"])
     xi.sort(key=lambda item: item["slot_index"])

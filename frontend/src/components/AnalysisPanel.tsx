@@ -81,11 +81,16 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
             onClick={() => onApplyAiFormation(analysis)}
             className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-400/20 text-amber-300 border border-amber-400/40 hover:bg-amber-400/30"
           >
-            Apply AI XI to Pitch
+            Apply XI to Pitch
           </button>
         )}
       </div>
 
+      {analysis?.notice && !analyzing && (
+        <p role="status" className="bg-amber-400/10 px-5 py-3 text-sm text-amber-200">
+          {analysis.notice}
+        </p>
+      )}
       <div className="p-5">
         {analyzing && (
           <div className="py-12 text-center text-slate-300">

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 import unicodedata
@@ -29,8 +30,8 @@ from backend.efootball_store import (
     parse_manager_row,
     parse_player_row,
 )
-from google.genai.errors import ClientError
-from backend.gemini import rejection
+from google.genai.errors import ClientError, ServerError
+from backend.gemini import EmptyResponse, rejection
 from backend.squad_ai import IncompleteSquad, EFootballSquadAI, compute_squad_diagnostics
 
 DB_PATH = os.getenv("EFOOTBALL_DB_PATH", DEFAULT_DB_PATH)
@@ -511,8 +512,14 @@ def coach_session(payload: AnalyzeRequest):
     except ClientError as exc:
         _, message = rejection(exc)
         raise HTTPException(exc.code, f"{message} (Gemini {exc.code})") from None
-    except Exception:
-        raise HTTPException(502, "The coach could not return a usable response. Please retry.") from None
+    except ServerError as exc:
+        raise HTTPException(503, f"Gemini service error {exc.code}. Please try chat later.") from None
+    except EmptyResponse:
+        raise HTTPException(502, "Gemini returned no text. Try a shorter question.") from None
+    except Exception as exc:
+        # Never log exception text, request bodies or upstream response data.
+        logging.getLogger(__name__).error("Coach failed: %s", type(exc).__name__)
+        raise HTTPException(502, f"Coach processing failed ({type(exc).__name__}).") from None
 
 
 @app.post("/api/analyze")

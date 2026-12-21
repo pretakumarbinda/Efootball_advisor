@@ -10,7 +10,11 @@ from collections import Counter
 from typing import Any
 
 from google import genai
-from backend.gemini import generate
+from google.genai.errors import ServerError
+from pydantic import ValidationError
+
+from backend.gemini import EmptyResponse, NETWORK_ERRORS, generate
+from backend.recovery import recover
 
 from backend.efootball_store import (
     DEFAULT_DB_PATH,
@@ -18,7 +22,7 @@ from backend.efootball_store import (
     get_players_by_ids,
 )
 
-from backend.report import PRESETS, ROOT, Report, materialize
+from backend.report import PRESETS, ROOT, starter_count
 
 KB_MD_PATH = str(ROOT / "knowledge/tactics_kb.md")
 YOUTUBE_JSON_PATH = str(ROOT / "knowledge/youtube_knowledge.json")
@@ -372,7 +376,12 @@ class EFootballSquadAI:
     ) -> dict[str, Any]:
         """Generate a complete structured tactical blueprint + coaching breakdown."""
         manager, players = self._profiles(manager_id, player_ids)
-        squad_context = self._build_squad_context(manager, players, squad_slots=squad_slots)
+        # Short references avoid transcription errors with long numeric card IDs.
+        refs = {str(p["id"]): f"C{i}" for i, p in enumerate(players, 1)}
+        compact_players = [dict(p, id=refs[str(p["id"])]) for p in players]
+        compact_slots = [dict(s, player_id=refs[s["player_id"]]) for s in squad_slots or []
+                         if s["player_id"] in refs]
+        squad_context = self._build_squad_context(manager, compact_players, squad_slots=compact_slots)
         if len(players) >= 11 and not any(p["position"] == "GK" for p in players):
             raise IncompleteSquad("Add a goalkeeper for a full XI, or use Coach Chat for training advice.")
         diagnostics = compute_squad_diagnostics(manager, players)
@@ -393,7 +402,7 @@ Rules:
 1. Build the Starting XI and Bench strictly from the provided players (and list any missing positional profiles separately under `suggested_signings`).
 2. Recommend the single best Formation (e.g. "4-2-1-3", "4-1-2-3", "4-2-2-2", "4-3-3") and Team Playstyle matching BOTH the Manager's highest proficiencies AND the squad's player styles/stats.
 3. Select best_formation from these presets. slot_index is the ZERO-based index in the chosen array: {json.dumps(SHAPES)}
-Use exactly {min(11, len(players))} distinct starters with distinct slots, every other ID once on bench and EVERY ID once in training. Copy exact ID strings. Only use GK cards in slot 0. For fewer than 11, leave missing positions vacant and state gaps. Match preferred or familiar positions and explain compromises. Use the official English playstyle name.
+The complete player_id list is {list(refs.values())}. Use exactly {starter_count(players)} distinct starters with distinct slots, every other ID once on bench and EVERY ID once in training. Copy exact short ID strings into player_id. Use player names in prose. If all players start, return an empty bench array. Only use GK cards in slot 0. For fewer than 11, leave missing positions vacant and state gaps. Match preferred or familiar positions and explain compromises. Use the official English playstyle name.
 4. Respect eFootball's Individual Instructions limit: at most 2 `attacking` instructions and at most 2 `defensive` instructions.
 5. For `player_skill_advice`, check each player's `Base Skills` and `User Added Skills` and NEVER recommend a skill they already have. Recommend up to 5 missing high-impact skills per player plus `progression_focus`.
 6. For `ingame_techniques`, give concrete, actionable eFootball gameplay mechanics:
@@ -414,9 +423,19 @@ Use exactly {min(11, len(players))} distinct starters with distinct slots, every
 === EXTRA USER FOCUS ===
 {user_focus or "Full squad optimization: best formation, playstyle, in-game passing & techniques, individual instructions, and per-player skills."}
 """
-        raw = self._call_gemini(prompt, json_mode=True)
-        report = Report.model_validate_json(_strip_json_fences(raw))
-        parsed = materialize(report, players, squad_slots)
+        raw, failure = "", None
+        try:
+            raw = self._call_gemini(prompt, json_mode=True)
+        except ServerError as exc:
+            failure = f"Gemini service error {exc.code}"
+        except NETWORK_ERRORS:
+            failure = "connection to Gemini interrupted"
+        except EmptyResponse:
+            failure = "empty Gemini reply"
+        except (ValidationError, json.JSONDecodeError):
+            failure = "unreadable Gemini response"
+        parsed = recover(_strip_json_fences(raw), players, squad_slots,
+                         diagnostics.get("recommended_manager_playstyle"), failure)
         parsed["diagnostics"] = diagnostics
         parsed["language"] = language
         return parsed

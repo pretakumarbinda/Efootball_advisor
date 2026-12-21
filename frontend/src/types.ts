@@ -69,6 +69,7 @@ export interface DiagnosticsResult {
 }
 
 export interface TacticalAnalysis {
+  notice?: string;
   best_formation: string;
   alternative_formation: string;
   recommended_playstyle: string;

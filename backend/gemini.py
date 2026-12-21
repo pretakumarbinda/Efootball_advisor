@@ -2,10 +2,24 @@
 import json
 import os
 
+from httpx import TransportError
 from google.genai import types
 from google.genai.errors import ClientError
 
 from backend.report import Report
+
+
+NETWORK_ERRORS = (TransportError, TimeoutError, ConnectionError)
+try:
+    from httpx2 import TransportError as Httpx2TransportError
+except ImportError:
+    pass
+else:
+    NETWORK_ERRORS += (Httpx2TransportError,)
+
+
+class EmptyResponse(RuntimeError):
+    pass
 
 
 def rejection(exc: ClientError) -> tuple[str, str]:
@@ -54,5 +68,5 @@ def generate(client, prompt: str, structured: bool) -> str:
                 continue
             raise
     if not response.text:
-        raise RuntimeError("Empty coach response")
+        raise EmptyResponse("Empty coach response")
     return response.text

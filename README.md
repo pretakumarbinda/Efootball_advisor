@@ -27,6 +27,10 @@ The bundled indexes contain 51,453 player cards and 1,000 managers. Uncached pro
 
 **Privacy and hosting** — Run this version on a trusted private server. All callers share saved squads and can use any configured server key. Add authentication, per-user ownership, rate limits and HTTPS before public deployment. Typed keys are kept in page memory and sent through FastAPI for AI requests. Gemini receives the squad, manager, relevant notes and chat context. Quotas or charges may apply. Never commit a key. The default model is `gemini-3.1-flash-lite`, with `gemini-flash-latest` as a fallback if the model is unavailable. If Gemini rejects the structured response format, the coach retries with the schema in the prompt and validates the result locally. Set `GEMINI_MODEL` to override it with a compatible structured-output model.
 
+## Report recovery
+
+Analysis uses short card references and maps them back to your selected cards. A valid Gemini lineup stays intact if a bench or training entry is missing. The coach labels any local suggestions it adds. For an unusable lineup, unreadable reply, or service outage, the app displays a labeled English fallback. It matches positions across six formations and uses cached manager ratings with general coaching tips. It cannot tailor those tips to your focus like a Gemini report. Key, permission and quota errors remain visible.
+
 ## Repository guide
 
 | Path | Responsibility |
