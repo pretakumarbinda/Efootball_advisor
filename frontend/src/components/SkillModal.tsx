@@ -1,3 +1,4 @@
+import { fullPositions, partialPositions } from "../positions";
 import React, { useState } from "react";
 import { Plus, Sparkles, X } from "lucide-react";
 import { POPULAR_ADD_SKILLS } from "../formations";
@@ -76,6 +77,12 @@ export const SkillModal: React.FC<SkillModalProps> = ({
         </div>
 
         <div className="p-5 overflow-y-auto space-y-5">
+          <section className="space-y-1 rounded-lg bg-slate-950 p-3 text-sm">
+            <h4 className="font-bold text-white">Position proficiency</h4>
+            <p className="text-emerald-300">Full · {fullPositions(player).join(", ")}</p>
+            <p className="text-amber-200">Partial · {partialPositions(player).join(", ") || "None"}</p>
+            <p className="text-xs text-slate-400">Based on this card’s profile. Check any position training you applied in the game.</p>
+          </section>
           {topStats.length > 0 && (
             <div>
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">

@@ -1,3 +1,4 @@
+import { fullPositions, positionWarning } from "./positions";
 import { ManagerSearch } from "./components/ManagerSearch";
 import { CoachSetup } from "./components/CoachSetup";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import {
   analyzeSquad,
+  arrangeSquad,
   chatWithCoach,
   deleteSavedSquad,
   fetchDiagnostics,
@@ -76,17 +78,8 @@ function findBestOpenSlotIndex(
   );
   if (exact) return exact.slot_index;
 
-  const addPosSet = new Set(
-    (player.additional_positions ?? []).map((a) => a.position)
-  );
-  const fam = preset.find(
-    (t) => !occupied.has(t.slot_index) && addPosSet.has(t.pos)
-  );
-  if (fam) return fam.slot_index;
-
-  if (player.position === "GK") return null;
-  const firstOpen = preset.find((t) => t.pos !== "GK" && !occupied.has(t.slot_index));
-  return firstOpen ? firstOpen.slot_index : null;
+  const allowed = fullPositions(player);
+  return preset.find(t => !occupied.has(t.slot_index) && allowed.includes(t.pos))?.slot_index ?? null;
 }
 
 export default function App() {
@@ -141,6 +134,7 @@ export default function App() {
   const [analyzing, setAnalyzing] = useState(false);
   const [showAiPitch, setShowAiPitch] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [arranging, setArranging] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
 
   const allSlots = useMemo(
@@ -297,6 +291,7 @@ export default function App() {
           ]);
           return;
         }
+        setErrorBanner(`${full.name} added to the bench. No open slot matches ${fullPositions(full).join(", ")}. Try Arrange by proficiency.`);
       }
 
       setBenchSlots((prev) => [
@@ -314,8 +309,45 @@ export default function App() {
     }
   };
 
+  const issues = xiSlots.map(slot => {
+    const player = squadPlayersMap[slot.player_id];
+    const pos = FORMATION_PRESETS[formation]?.[slot.slot_index]?.pos;
+    return player && pos ? positionWarning(player, pos) : "Missing player or position.";
+  }).filter(Boolean);
+
+  const handleArrange = async (shape?: string) => {
+    if (!allSlots.length && shape) {
+      setFormation(shape);
+      return;
+    }
+    const before = revision.current;
+    setArranging(true);
+    setErrorBanner("");
+    try {
+      const result = await arrangeSquad(allSlots, shape);
+      if (revision.current !== before) return;
+      setFormation(result.formation);
+      setXiSlots(result.slots.filter(slot => slot.role_group === "XI"));
+      setBenchSlots(result.slots.filter(slot => slot.role_group === "BENCH"));
+      setShowAiPitch(false);
+    } catch (error) {
+      setErrorBanner(error instanceof Error ? error.message : "Could not arrange squad");
+    } finally {
+      setArranging(false);
+    }
+  };
+
   const handleSwapSlots = (fromIndex: number, toIndex: number) => {
     const preset = FORMATION_PRESETS[formation] ?? FORMATION_PRESETS["4-2-1-3"];
+    const warning = [[fromIndex, toIndex], [toIndex, fromIndex]].map(([from, to]) => {
+      const slot = xiSlots.find(s => s.slot_index === from);
+      return slot && preset[to] ? positionWarning(squadPlayersMap[slot.player_id], preset[to].pos) : "";
+    }).find(Boolean);
+    if (warning) {
+      setErrorBanner(warning);
+      return;
+    }
+    setErrorBanner("");
     setXiSlots((prev) => {
       const fromSlot = prev.find((s) => s.slot_index === fromIndex);
       const toSlot = prev.find((s) => s.slot_index === toIndex);
@@ -358,7 +390,7 @@ export default function App() {
     if (!player) return;
     const openIdx = findBestOpenSlotIndex(formation, player, xiSlots);
     if (openIdx === null) {
-      setErrorBanner("No suitable slot is open. Free a goalkeeper or outfield slot first.");
+      setErrorBanner(`No open slot matches ${player.name} at ${fullPositions(player).join(", ")}. Try Arrange by proficiency.`);
       return;
     }
     const preset = FORMATION_PRESETS[formation] ?? FORMATION_PRESETS["4-2-1-3"];
@@ -509,7 +541,7 @@ export default function App() {
         language,
       });
       if (request !== revision.current) return;
-      setChatMessages([...nextHistory, { role: "assistant", content: res.reply }]);
+      setChatMessages([...nextHistory, { role: "assistant", content: res.reply, source: res.source }]);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Chat failed");
     } finally {
@@ -518,6 +550,14 @@ export default function App() {
   };
 
   const handleApplyAiFormation = (ai: TacticalAnalysis) => {
+    const shape = FORMATION_PRESETS[ai.best_formation];
+    if (!shape || ai.starting_xi.some(s => {
+      const card = squadPlayersMap[s.player_id];
+      return !card || !fullPositions(card).includes(shape[s.slot_index]?.pos);
+    })) {
+      setErrorBanner("This suggestion includes an unsupported position. Use Arrange by proficiency.");
+      return;
+    }
     if (FORMATION_PRESETS[ai.best_formation]) {
       setFormation(ai.best_formation);
     }
@@ -547,7 +587,7 @@ export default function App() {
     if (nextXi.length > 0) {
       const remainingBench = allSlots
         .filter((s) => !usedIds.has(s.player_id))
-        .map((s, idx) => ({ ...s, role_group: "BENCH" as const, slot_index: idx }));
+        .map((s, idx) => ({ ...s, assigned_position: squadPlayersMap[s.player_id].position, role_group: "BENCH" as const, slot_index: idx }));
       applied.current = true;
       setXiSlots(nextXi);
       document.getElementById("pitch")?.scrollIntoView();
@@ -898,14 +938,9 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={formation}
-                  onChange={(e) => {
-                    const name = e.target.value;
-                    setFormation(name);
-                    setXiSlots(prev => prev.map(slot => ({
-                      ...slot, assigned_position: FORMATION_PRESETS[name][slot.slot_index].pos,
-                    })));
-                    setShowAiPitch(false);
-                  }}
+                  aria-label="Squad formation"
+                  disabled={arranging}
+                  onChange={e => handleArrange(e.target.value)}
                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs font-semibold text-white"
                 >
                   {Object.keys(FORMATION_PRESETS).map((fmt) => (
@@ -943,6 +978,22 @@ export default function App() {
                   Clear
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-300">
+              <button type="button" disabled={arranging || !allSlots.length}
+                className="rounded-lg px-3 py-2 bg-emerald-500/15 text-emerald-300 font-semibold border border-emerald-500/30 disabled:opacity-50"
+                onClick={() => handleArrange()}>
+                {arranging ? "Checking positions…" : "Arrange by proficiency"}
+              </button>
+              <p>Checks all cards, including the bench, and chooses a formation using only fully proficient positions. Select a formation to keep that shape. Save to keep changes.</p>
+              {!showAiPitch && issues.length > 0 && <div role="alert" className="space-y-1 rounded-lg bg-amber-400/10 p-3 text-amber-200">
+                <strong>Check position proficiency before saving</strong>
+                {issues.map((issue, i) => <p key={i}>{issue}</p>)}
+              </div>}
+              {!showAiPitch && !issues.length && xiSlots.length > 0 && <p className="text-emerald-300">
+                Full position proficiency for {xiSlots.length} starters.
+              </p>}
             </div>
 
             {/* Live Diagnostics Strip */}

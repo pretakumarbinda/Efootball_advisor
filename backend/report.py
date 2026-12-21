@@ -1,14 +1,11 @@
 """Shared pitch geometry and Gemini structured output contract."""
 
-import json
 import re
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ROOT = Path(__file__).resolve().parents[1]
-PRESETS = json.loads((ROOT / "frontend/src/formations.json").read_text())
+from backend.positions import PRESETS, full_positions, starter_count
 
 
 class Starter(BaseModel):
@@ -84,11 +81,6 @@ def skill_key(name):
     return {"longrangedrive": "longrangecurler"}.get(key, key)
 
 
-def starter_count(players):
-    keepers = sum(p.get("position") == "GK" for p in players)
-    return min(10, len(players) - keepers) + min(1, keepers)
-
-
 def materialize(report, players, slots):
     """Validate roster coverage and supply canonical names, coordinates and owned skills."""
     cards = {str(p["id"]): p for p in players}
@@ -109,8 +101,8 @@ def materialize(report, players, slots):
     for item in xi:
         slot = preset[item["slot_index"]]
         pid = item["player_id"]
-        if (slot["pos"] == "GK") != (cards[pid]["position"] == "GK"):
-            raise ValueError("Invalid goalkeeper assignment")
+        if slot["pos"] not in full_positions(cards[pid]):
+            raise ValueError("Card lacks full position proficiency")
         positions[pid] = slot["pos"]
         item.update(assigned_position=slot["pos"], x=slot["x"], y=slot["y"])
     xi.sort(key=lambda item: item["slot_index"])

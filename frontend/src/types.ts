@@ -88,6 +88,7 @@ export interface TacticalAnalysis {
     player_id: string;
     player_name: string;
     recommended_sub_for: string;
+    cover_position: string | null;
     sub_minute: string;
     reason: string;
   }>;
@@ -123,6 +124,7 @@ export interface TacticalAnalysis {
 }
 
 export interface ChatMessage {
+  source?: "local" | "gemini";
   role: "user" | "assistant";
   content: string;
 }

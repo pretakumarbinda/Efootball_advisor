@@ -501,3 +501,93 @@ def test_gemini_outage_recovers_without_exposing_details(tmp_path, monkeypatch):
     assert "Gemini service error 503" in result["notice"]
     assert "sensitive provider text" not in json.dumps(result)
     assert result["recommended_playstyle"] == "Long Ball Counter"
+
+
+def test_position_rules_and_best_shape(tmp_path, monkeypatch):
+    from backend.positions import PRESETS, candidates, full_positions
+    from backend.recovery import recover
+    cards = {"d": {"id": "d", "position": "CF", "name": "Drogba"},
+             "v": {"id": "v", "position": "CB", "name": "Varane"},
+             "m": {"id": "m", "position": "CB", "name": "Maldini",
+                   "additional_positions": [{"position": "RB", "familiarity": 1},
+                                            {"position": "LB", "familiarity": 2}]}}
+    assert full_positions(cards["m"]) == {"CB", "LB"}
+    for shape, pairs in candidates(cards).items():
+        assert len(pairs) == 3
+        assert all(PRESETS[shape][i]["pos"] in full_positions(cards[pid]) for pid, i in pairs)
+    bad = json.dumps({"best_formation": "4-2-1-3", "starting_xi": [
+        {"player_id": pid, "slot_index": i, "role_note": "wrong"}
+        for pid, i in [("d", 1), ("v", 4), ("m", 2)]]})
+    corrected = recover(bad, list(cards.values()), [], "Quick Counter")
+    assert all(s["assigned_position"] in full_positions(cards[s["player_id"]])
+               for s in corrected["starting_xi"])
+    assert "invalid lineup" in corrected["notice"]
+
+    monkeypatch.setattr(api, "DB_PATH", str(tmp_path / "positions.db"))
+    _seed_test_db(api.DB_PATH)
+    client = TestClient(api.app)
+    slots = [{"player_id": "p1", "slot_index": 1, "custom_skills": ["Heading"]},
+             {"player_id": "p2", "slot_index": 4}]
+    assert client.post("/api/squads", json={"slots": slots, "name": "Wrong"}).status_code == 400
+    fixed = client.post("/api/arrange", json={"slots": slots, "formation": "4-2-1-3"}).json()
+    assert fixed["slots"][0]["assigned_position"] == "AMF"
+    assert fixed["slots"][0]["custom_skills"] == ["Heading"]
+    assert fixed["slots"][1]["assigned_position"] == "CB"
+    assert client.post("/api/squads", json={**fixed, "name": "Fixed"}).status_code == 200
+
+
+def test_insufficient_proficiency_leaves_gaps():
+    from backend.recovery import recover
+    players = [{"id": str(i), "name": f"CF {i}", "position": "CF"} for i in range(4)]
+    result = recover("{}", players, [], None)
+    assert len(result["starting_xi"]) == 2
+    assert len(result["bench"]) == 2
+    assert "slots are open" in result["notice"]
+
+
+def test_chat_503_failover_and_local_advice(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from google.genai.errors import ServerError
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.setattr(api, "DB_PATH", str(tmp_path / "chat.db"))
+    _seed_test_db(api.DB_PATH)
+    google = Mock()
+    call = google.models.generate_content
+    error = ServerError(503, {"error": {"message": "private"}})
+    call.side_effect = [error, SimpleNamespace(text="Use a pivot."), error, error]
+    monkeypatch.setattr("backend.squad_ai.genai.Client", lambda api_key: google)
+    monkeypatch.setattr("backend.gemini.time.sleep", lambda delay: None)
+    client = TestClient(api.app)
+    body = {"api_key":"dummy", "player_ids":["p1", "p2"], "user_query":"How to beat a high press?",
+            "language":"en", "squad_slots":[{"player_id":"p1", "assigned_position":"LB", "slot_index":1}]}
+    live = client.post("/api/chat", json=body)
+    assert live.json() == {"reply":"Use a pivot.", "source":"gemini"}
+    assert call.call_args_list[0].kwargs["model"] != call.call_args_list[1].kwargs["model"]
+    fallback = client.post("/api/chat", json=body)
+    assert fallback.json()["source"] == "local"
+    assert "press wide" in fallback.json()["reply"] and "Full proficiency" in fallback.text
+    assert "private" not in fallback.text and call.call_count == 4
+
+
+def test_reserve_cannot_replace_unfamiliar_starter():
+    from backend.recovery import recover
+    cards = [{"id": f"p{i}", "position": "CF", "name": f"Forward {i}"} for i in range(3)]
+    cards.append({"id": "p3", "position": "CB", "name": "Defender"})
+    report = {
+        "best_formation": "4-2-2-2", "recommended_playstyle": "Quick Counter",
+        "playstyle_reasoning": "Runs", "captain_plan": "Defender",
+        "starting_xi": [{"slot_index": slot, "player_id": pid, "role_note": "Test"}
+                        for slot, pid in [(9, "C1"), (10, "C2"), (2, "C4")]],
+        "bench": [{"player_id": "C3", "recommended_sub_for": "Defender", "sub_minute": 65, "reason": "Invalid"}],
+        "individual_instructions": {"attacking": [], "defensive": []},
+        "ingame_techniques": {"how_to_play": "Move", "build_up_and_attack": [],
+            "when_to_pass": [], "defending_and_pressing": [], "second_half_plan": "Hold",
+            "opponent_plans": ["A", "B", "C"]},
+    }
+    result = recover(json.dumps(report), cards, [], "Quick Counter")
+    assert result["bench"][0]["cover_position"] == "CF"
+    assert result["bench"][0]["recommended_sub_for"].startswith("Forward")
+    report["bench"][0]["recommended_sub_for"] = "C2"
+    result = recover(json.dumps(report), cards, [], "Quick Counter")
+    assert result["bench"][0]["recommended_sub_for"] == "Forward 1"
+    assert result["bench"][0]["sub_minute"] == "65"

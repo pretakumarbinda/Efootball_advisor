@@ -141,8 +141,15 @@ export function chatWithCoach(payload: {
   chat_history: ChatMessage[];
   language: LanguageMode;
 }) {
-  return requestJson<{ reply: string }>("/api/chat", {
+  return requestJson<{ reply: string; source: "local" | "gemini" }>("/api/chat", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export function arrangeSquad(slots: SquadSlot[], formation?: string) {
+  return requestJson<{ formation: string; slots: SquadSlot[] }>("/api/arrange", {
+    method: "POST",
+    body: JSON.stringify({ slots, formation }),
   });
 }

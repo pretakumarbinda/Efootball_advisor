@@ -19,7 +19,7 @@ import re
 import time
 from pathlib import Path
 
-DEFAULT_MODEL = "gemini-flash-latest"
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 VIDEO_SUMMARY_PROMPT = """You are an expert eFootball tactical analyst.
 Analyze the following YouTube video transcript and extract all concrete tricks,

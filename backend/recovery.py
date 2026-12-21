@@ -4,7 +4,8 @@ import logging
 
 from pydantic import ValidationError
 
-from backend.report import PRESETS, Report, Reserve, Starter, Training, materialize, skill_key, starter_count
+from backend.positions import PRESETS, candidates, full_positions, starter_count
+from backend.report import Report, Reserve, Starter, Training, materialize, skill_key
 
 log = logging.getLogger(__name__)
 
@@ -21,49 +22,17 @@ ROLES = [
 ROLE = {pos: row for row in ROLES for pos in row[0].split()}
 
 
-def fit(card, pos):
-    base = card["position"]
-    if (base == "GK") != (pos == "GK"):
-        return None
-    if base == pos:
-        return 100
-    for other in card.get("additional_positions") or []:
-        if other.get("position") == pos:
-            return 90 if other.get("familiarity") == 2 else 55
-    return 30 if ROLE.get(base) == ROLE.get(pos) else 0
-
-
-def assign(cards, formation):
-    """Maximize position familiarity over all assignments using an 11-bit slot mask."""
-    slots = PRESETS[formation]
-    states = {0: (0, ())}
-    for pid, card in cards.items():
-        options = []
-        for i, slot in enumerate(slots):
-            rating = fit(card, slot["pos"])
-            if rating is not None:
-                options.append((i, rating + (card.get("ovr") or 0) / 10))
-        for mask, (score, picks) in list(states.items()):
-            for i, value in options:
-                target = mask | (1 << i)
-                if target != mask and score + value > states.get(target, (-1, ()))[0]:
-                    states[target] = (score + value, picks + ((pid, i),))
-    return max(states.values(), key=lambda pair: (len(pair[1]), pair[0]))
-
-
 def local_plan(cards, style, reason):
-    _, picks, shape = max((*assign(cards, fmt), fmt) for fmt in PRESETS)
+    shape, picks = next(iter(candidates(cards).items()))
     xi = []
     for pid, index in picks:
         pos = PRESETS[shape][index]["pos"]
         note = ROLE[pos][2]
-        if fit(cards[pid], pos) < 90:
-            note += " Check position familiarity before kickoff."
         xi.append(Starter(player_id=pid, slot_index=index, role_note=note))
     leaders = sorted((cards[pid] for pid, _ in picks), key=lambda p: (
         "captaincy" in {skill_key(s) for s in p.get("skills") or []},
         (p.get("stats") or {}).get("stamina") or 0), reverse=True)
-    captain = leaders[0]["name"]
+    captain = leaders[0]["name"] if leaders else "Add a player with a matching position first."
     if len(leaders) > 1:
         captain += f". Hand over to {leaders[1]['name']} if the captain leaves."
     return {
@@ -92,6 +61,11 @@ def entries(model, rows, cards, aliases):
         pid = aliases.get(ref.upper(), ref)
         if pid not in cards or pid in found:
             continue
+        # Accept numeric minute values and trim excess suggestions before validation.
+        if model is Reserve and isinstance(row.get("sub_minute"), int):
+            row = {**row, "sub_minute": str(row["sub_minute"])}
+        if model is Training and isinstance(row.get("recommended_add_skills"), list):
+            row = {**row, "recommended_add_skills": row["recommended_add_skills"][:5]}
         try:
             found[pid] = model.model_validate({**row, "player_id": pid})
         except ValidationError:
@@ -115,7 +89,7 @@ def recover(raw, players, slots, style, failure=None):
         indices = {s.slot_index for s in starters.values()}
         if (shape not in PRESETS or len(starters) != starter_count(players)
                 or len(indices) != len(starters) or any(
-                    (s.slot_index == 0) != (cards[pid]["position"] == "GK")
+                    PRESETS[shape][s.slot_index]["pos"] not in full_positions(cards[pid])
                     for pid, s in starters.items())):
             raise ValueError
         data["starting_xi"] = list(starters.values())
@@ -137,15 +111,36 @@ def recover(raw, players, slots, style, failure=None):
         notes.append(f"Local plan only. Gemini could not supply the full report ({failure}).")
     positions = {s.player_id: PRESETS[data["best_formation"]][s.slot_index]["pos"]
                  for s in data["starting_xi"]}
-    bench, advice = [], []
+    bench, advice, cover = [], [], {}
     for pid, card in cards.items():
         pos = positions.get(pid, card["position"])
         if pid not in positions:
-            if pid not in reserves:
-                replacement = next((cards[k]["name"] for k, p in positions.items() if p == pos), "role cover")
+            suitable = full_positions(card)
+            eligible = [k for k, p in positions.items() if p in suitable]
+            target = None
+            if pid in reserves:
+                ref = reserves[pid].recommended_sub_for.strip()
+                matches = [k for k in eligible if aliases.get(ref.upper(), ref) == k
+                           or cards[k]["name"].casefold() == ref.casefold()]
+                if len(matches) == 1:
+                    target = matches[0]
+                    reserves[pid].recommended_sub_for = cards[target]["name"]
+            if target is None:
+                target = next((k for k in eligible if positions[k] == pos), None)
+                if target is None and eligible:
+                    target = eligible[0]
+                if target:
+                    replacement = cards[target]["name"]
+                    reason = f"Cover {positions[target]} if stamina or form drops."
+                else:
+                    replacement = "Formation change required"
+                    reason = f"No current starter plays a fully proficient position for this card. Use {pos} after changing shape."
                 reserves[pid] = Reserve(player_id=pid, recommended_sub_for=replacement,
-                    sub_minute="As needed", reason=f"Local suggestion: cover {pos} if stamina or form drops.")
+                    sub_minute="As needed", reason="Local suggestion: " + reason)
                 notes.append("bench")
+            cover[pid] = positions.get(target)
+            if target:
+                pos = positions[target]
             bench.append(reserves[pid])
         if pid not in training:
             _, focus, why, skills = ROLE.get(pos, ("", "Check role", "Confirm card position.", []))
@@ -154,8 +149,55 @@ def recover(raw, players, slots, style, failure=None):
             notes.append("training")
         advice.append(training[pid])
     result = materialize(Report.model_validate({**data, "bench": bench, "player_skill_advice": advice}), players, slots)
+    for sub in result["bench"]:
+        sub["cover_position"] = cover[sub["player_id"]]
     if failure:
         result["notice"] = notes[0]
     elif notes:
         result["notice"] = "Gemini plan with local suggestions for missing " + " and ".join(sorted(set(notes))) + " entries."
+    if len(positions) < min(11, len(cards)):
+        result["notice"] = (result.get("notice", "") +
+            " Some slots are open because no preset fits more fully proficient players. Check the bench and position training.").strip()
     return result
+
+
+def local_chat(players, slots, question, language):
+    """Offer a card-specific answer when generation is temporarily unavailable."""
+    cards = {str(p["id"]): p for p in players}
+    shape, picks = next(iter(candidates(cards).items()))
+    lineup = [(cards[pid], PRESETS[shape][i]["pos"]) for pid, i in sorted(picks, key=lambda x: x[1])]
+    text = question.casefold()
+    bn = language == "bn_en"
+    lines = ["Gemini সাময়িকভাবে অনুপলব্ধ। স্থানীয় স্কোয়াড বিশ্লেষণ" if bn else
+             "Gemini is temporarily unavailable. Local squad advice"]
+    for slot in slots or []:
+        card = cards.get(slot["player_id"])
+        pos = slot.get("assigned_position")
+        if card and slot.get("role_group") == "XI" and pos and pos not in full_positions(card):
+            allowed = ", ".join(sorted(full_positions(card)))
+            lines.append(f"{card['name']} — {pos} ⚠  Full proficiency: {allowed}")
+    mentioned = [p for p in players if p["name"].casefold().split()[-1] in text]
+    if mentioned:
+        for card in mentioned:
+            lines.append(f"{card['name']} • {', '.join(sorted(full_positions(card)))}")
+            lines.append(ROLE.get(card["position"], ("", "Check position", "", []))[1])
+    if any(word in text for word in ("press", "প্রেস", "build up", "build-up")):
+        pivots = [card["name"] for card, pos in lineup if pos in ("DMF", "CMF")]
+        lines.append("চাপ এড়াতে ফুলব্যাককে পাস দিয়ে মাঝমাঠে ফেরান। পথ বন্ধ হলে GK দিয়ে পাশ বদলান।" if bn else
+                     "Draw the press wide, bounce the pass inside and switch through the keeper if the pivot is screened.")
+        if pivots:
+            lines.append("Midfield outlets • " + ", ".join(pivots))
+    elif any(word in text for word in ("train", "skill", "progress", "ট্রেনিং", "স্কিল")):
+        for card in mentioned or players:
+            _, focus, _, skills = ROLE.get(card["position"], ("", "Check position", "", []))
+            custom = next((s.get("custom_skills", []) for s in slots or [] if s["player_id"] == card["id"]), [])
+            owned = {skill_key(s) for s in (card.get("skills") or []) + custom}
+            options = [s for s in skills if skill_key(s) not in owned][:max(0, 5-len(custom))]
+            lines.append(f"{card['name']} • {focus}" + (" • " + ", ".join(options) if options else ""))
+    else:
+        lines.append(f"{shape} • {len(lineup)}/11")
+        lines.extend(f"{pos} — {card['name']}" for card, pos in lineup)
+        if any(word in text for word in ("defend", "counter", "ডিফেন্স")):
+            lines.append("DMF দিয়ে পাসের পথ বন্ধ করুন। CB দিয়ে তাড়া করবেন না।" if bn else
+                         "Screen the pass with a midfielder and hold the back line until the receiver takes a heavy touch.")
+    return "\n".join(lines)
