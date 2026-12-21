@@ -40,40 +40,28 @@
 
 ## 3. Essential Player Skills & 5-Slot Addition Priority
 
-In eFootball, each player can learn up to **5 Additional Skills** (via Skill Training / Legacy Transfer) on top of their base skills. Never recommend adding a skill the player already owns.
+In eFootball, each player can learn up to **5 Additional Skills** (via Skill Training / Player Fusion) on top of their base skills. Never recommend adding a skill the player already owns.
 
 - **Center Forwards (CF / SS):**
-  - *Must-haves:* `First-time Shot`, `One-touch Pass`, `Through Passing`, `Double Touch`.
-  - *Situational:* `Long-Range Shooting` / `Long-Range Curler` (for edge-of-box shots), `Acrobatic Finishing`, `Heading` + `Aerial Superiority` (if height >= 183cm or strong Jump/Heading), `Super-sub` (for second-half bench strikers).
+  - *Options:* `First-time Shot`, `One-touch Pass`, `Through Passing`, `Double Touch`.
+  - *Situational:* `Long-Range Shooting` / `Long-Range Curler` (for edge-of-box shots), `Acrobatic Finishing`, `Heading` + `Aerial Superiority` (if strong Jump/Heading), `Super-sub` (for second-half bench strikers).
 - **Wingers & Wide Midfielders (LWF / RWF / LMF / RMF):**
-  - *Must-haves:* `Double Touch`, `One-touch Pass`, `Through Passing`, `Pinpoint Crossing`.
+  - *Options:* `Double Touch`, `One-touch Pass`, `Through Passing`, `Pinpoint Crossing`.
   - *Situational:* `Long-Range Curler` (inverted wingers), `First-time Shot`, `Sole Control` (ball-roll double touch), `Track Back` (for LMF/RMF in 4-4-2 or 3-5-2).
 - **Attacking Midfielders (AMF):**
-  - *Must-haves:* `One-touch Pass`, `Through Passing`, `Double Touch`, `First-time Shot`.
+  - *Options:* `One-touch Pass`, `Through Passing`, `Double Touch`, `First-time Shot`.
   - *Situational:* `Long-Range Shooting`, `Long-Range Curler`, `Weighted Pass`, `Sole Control`, `Fighting Spirit`.
 - **Central & Defensive Midfielders (CMF / DMF):**
   - *Defensive Pivot / Anchorman / Destroyer:* `Interception`, `Blocker`, `Man Marking`, `Sliding Tackle`, `One-touch Pass`, `Through Passing`, `Aerial Superiority`, `Fighting Spirit`.
   - *Box-to-Box / Orchestrator:* `One-touch Pass`, `Through Passing`, `Weighted Pass`, `Interception`, `Blocker`, `Track Back`, `First-time Shot` / `Long-Range Shooting`.
 - **Center Backs (CB):**
-  - *Must-haves:* `Interception`, `Blocker`, `Man Marking`, `Aerial Superiority`, `Acrobatic Clearance`.
+  - *Options:* `Interception`, `Blocker`, `Man Marking`, `Aerial Superiority`, `Acrobatic Clearance`.
   - *High-value extras:* `Sliding Tackle`, `One-touch Pass` (prevents turnover under QC high press), `Fighting Spirit`.
 - **Fullbacks (LB / RB):**
-  - *Must-haves:* `Interception`, `Man Marking`, `Blocker`, `One-touch Pass`.
+  - *Options:* `Interception`, `Man Marking`, `Blocker`, `One-touch Pass`.
   - *Role extras:* `Pinpoint Crossing` + `Through Passing` + `Weighted Pass` (for `Offensive Full-back` / `Full-back Finisher`), `Aerial Superiority` + `Acrobatic Clearance` (for `Defensive Full-back`).
 - **Goalkeepers (GK):**
   - *Priority:* `GK Low Punt` (best skill for quick counter transitions), `GK Long Throw`, `GK Penalty Saver`, `Fighting Spirit`, `Captaincy`.
-
----
-
-## 4. Individual Instructions (Max 2 Attacking + 2 Defensive)
-
-eFootball allows up to **2 Attacking** and **2 Defensive** Individual Instructions:
-- **Defensive (Defense slot):** Apply to an `Offensive Full-back` or attacking CMF/DMF when you want them to stay back during build-up and form a secure back-4 against counter-attacks.
-- **Deep Line (Defense slot):** Apply to a DMF (`Anchorman` or `Box-to-Box`) or wingback against 2-CF/3-forward setups so they drop into the backline out of possession.
-- **Counter Target (Attack slot):** Apply to your main `Goal Poacher` or fast winger (especially if stamina < 82) so they stay high up the pitch, conserve stamina, and stay ready for instant transitions.
-- **Anchoring (Attack slot):** Apply to a `CF` or `AMF` (`Goal Poacher` / `Hole Player`) who tends to drift too wide, keeping them centered in scoring lanes.
-- **Attacking (Attack slot):** Apply to a `Defensive Full-back` or `Box-to-Box` CMF only if your flank lacks width and you already have an `Anchorman` covering behind.
-- **Tight Marking (Defense slot):** Use selectively on an opponent's lone danger creator (`Messi` / `Gullit` AMF or `Prolific Winger`)—avoid putting it on CBs vs. fast `Goal Poachers` as it can pull your CB out of position.
 
 ---
 
@@ -90,7 +78,7 @@ eFootball allows up to **2 Attacking** and **2 Defensive** Individual Instructio
 
 ### Final-Third Techniques & Skill Execution
 - **Half-Turn & First-Touch Control:** Before passing or shooting with an AMF/CF, angle their first touch away from the pressing defender (using left stick before ball arrival) to open the shooting/passing foot.
-- **Double Touch (`Ball Roll`) Cancel/Finish:** Against aggressive sliding or lunging CBs at the edge of the box, trigger `Double Touch` laterally to create a half-yard angle, then hit `First-time Shot` or `Long-Range Curler` toward the far corner.
+- **Double Touch (`Ball Roll`) Cancel/Finish:** Against aggressive sliding or lunging CBs at the edge of the box, trigger `Double Touch` laterally to create a half-yard angle, then shoot or `Long-Range Curler` toward the far corner.
 - **Cut-Back & Extra Pass:** Inside the box, if a CB blocks the near-post shot, resist forcing a shot—play a short `One-touch Pass` square across the six-yard box for an arriving `Hole Player` or opposite winger.
 
 ### Defending, Pressing & Game Management
@@ -105,5 +93,5 @@ eFootball allows up to **2 Attacking** and **2 Defensive** Individual Instructio
 - **CF / SS / Wingers:** Focus `Shooting` (Finishing/Curl), `Dexterity` (Offensive Awareness, Acceleration, Balance), and `Lower Body Strength` (Speed, Kicking Power, Stamina). Add `Aerial Strength` only for target/aerial strikers.
 - **AMF:** Prioritize `Dribbling` (`Ball Control`, `Tight Possession`), `Passing` (`Low Pass`), `Dexterity` (`Balance`, `Acceleration`), and `Shooting` (if `Hole Player`).
 - **CMF / DMF:** Split between `Passing`, `Dexterity`, `Lower Body Strength` (`Stamina`/`Speed`), and `Defending` (`Defensive Awareness`, `Ball Winning`, `Defensive Engagement`) according to anchor vs. creator role.
-- **CB / LB / RB:** Maximize `Defending` (target 90+ defensive stats), `Lower Body Strength` (`Speed` & `Stamina`), `Aerial Strength` (`Physical Contact` & `Jump` for CBs), and `Dexterity` for agile turning.
+- **CB / LB / RB:** Maximize `Defending`, `Lower Body Strength` (`Speed` & `Stamina`), `Aerial Strength` (`Physical Contact` & `Jump` for CBs), and `Dexterity` for agile turning.
 - **GK:** Invest primarily in `GK 1`, `GK 2`, and `GK 3` (`GK Awareness`, `GK Reflexes`, `GK Reach`, `GK Parrying`, `GK Catching`).

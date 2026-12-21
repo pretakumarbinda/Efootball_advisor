@@ -12,9 +12,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import api
-from efootball_store import init_db, upsert_manager, upsert_player
-from squad_ai import (
+from backend import api
+from backend.efootball_store import init_db, upsert_manager, upsert_player
+from backend.squad_ai import (
     EFootballSquadAI,
     TacticalKnowledgeBase,
     compute_squad_diagnostics,
@@ -139,7 +139,7 @@ def test_kb_ignores_unsummarized_youtube_noise(tmp_path):
 def test_compute_squad_diagnostics(tmp_path):
     db_path = str(tmp_path / "test.db")
     _seed_test_db(db_path)
-    from efootball_store import get_or_fetch_manager, get_players_by_ids
+    from backend.efootball_store import get_or_fetch_manager, get_players_by_ids
 
     mgr = get_or_fetch_manager("m1", db_path=db_path)
     players = get_players_by_ids(["p1", "p2"], db_path=db_path)
@@ -164,15 +164,16 @@ def test_squad_ai_structured_and_chat_dedup(tmp_path, monkeypatch):
                     "player_id": "p1",
                     "player_name": "Lionel Messi",
                     "assigned_position": "SS",
-                    "x": 50,
+                    "slot_index": 7,
                     "y": 20,
                     "role_note": "Links midfield and runners.",
-                }
+                },
+                {"player_id": "p2", "slot_index": 2, "role_note": "Cover."}
             ],
             "bench": [],
             "individual_instructions": {
-                "attacking": [{"instruction": "Counter Target", "player_name": "Lionel Messi", "reason": "Save stamina"}],
-                "defensive": [],
+                "defensive": [{"instruction": "Counter Target", "player_name": "Lionel Messi", "reason": "Save stamina"}],
+                "attacking": [],
             },
             "player_skill_advice": [
                 {
@@ -183,23 +184,27 @@ def test_squad_ai_structured_and_chat_dedup(tmp_path, monkeypatch):
                     "recommended_add_skills": ["First-time Shot", "Through Passing"],
                     "progression_focus": "Dexterity + Shooting",
                     "why": "Boosts finishing and playmaking.",
-                }
+                },
+                {"player_id": "p2", "recommended_add_skills": ["Man Marking", "Heading"],
+                 "progression_focus": "Aerial strength", "why": "Crosses"}
             ],
             "ingame_techniques": {
                 "how_to_play": "Stay compact and launch vertical counters.",
                 "build_up_and_attack": ["Play CB to DMF then vertical."],
                 "when_to_pass": ["Trigger L1+Pass only when space is open."],
                 "defending_and_pressing": ["Hold Match-up centrally."],
+                "opponent_plans": ["Press", "Low block", "Wide"],
                 "second_half_plan": "Bring on Super-sub at 60'.",
             },
             "suggested_signings": [],
+            "captain_plan": "Maldini, then Messi",
             "summary_markdown": "Ready.",
         }
     )
 
     fake_models = _FakeModels(fake_json)
     monkeypatch.setattr(
-        "squad_ai.genai.Client",
+        "backend.squad_ai.genai.Client",
         lambda api_key: SimpleNamespace(models=fake_models),
     )
 
@@ -211,6 +216,11 @@ def test_squad_ai_structured_and_chat_dedup(tmp_path, monkeypatch):
         squad_slots=[{"player_id": "p1", "role_group": "XI", "assigned_position": "AMF", "custom_skills": ["First-time Shot"]}],
     )
     assert res["best_formation"] == "4-2-1-3"
+    assert res["starting_xi"][1]["assigned_position"] == "AMF"
+    assert res["starting_xi"][1]["x"] == 50
+    assert res["player_skill_advice"][0]["recommended_add_skills"] == ["Through Passing"]
+    assert res["player_skill_advice"][1]["recommended_add_skills"] == ["Heading"]
+    assert "Training workflow" in fake_models.last_prompt
     assert "User Added Skills: ['First-time Shot']" in fake_models.last_prompt
     assert "Breakthrough Pass C" in fake_models.last_prompt
     assert "official English" in fake_models.last_prompt or "crisp, practical English" in fake_models.last_prompt
@@ -227,6 +237,7 @@ def test_squad_ai_structured_and_chat_dedup(tmp_path, monkeypatch):
         ],
         language="bn_en",
     )
+    assert "Captain and substitutions" in fake_models.last_prompt
     assert reply == "Use Counter Target on Messi."
     assert fake_models.last_prompt.count("Should I use Counter Target?") == 1
 
@@ -284,3 +295,89 @@ def test_fastapi_endpoints(tmp_path, monkeypatch):
     deleted = client.delete(f"/api/squads/{squad_id}")
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
+
+
+def test_index_pages_and_cold_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "DB_PATH", str(tmp_path / "cold.db"))
+    monkeypatch.setattr(api, "load_players_index", lambda: [
+        {"i": pid, "e": "Lionel Messi"} for pid in ("p1", "a", "b", "c")
+    ])
+    client = TestClient(api.app)
+    assert client.get("/api/managers").json()["items"]
+    assert client.get("/api/players").json()["index_extra"] == 4
+    _seed_test_db(api.DB_PATH)
+    pages = [client.get(f"/api/players?q=messi&limit=2&offset={i}").json() for i in [0, 2]]
+    assert [row["id"] for page in pages for row in page["items"]] == ["p1", "a", "b", "c"]
+    assert pages[0]["index_extra"] == 3
+
+
+def test_coach_errors_and_chat(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(api, "DB_PATH", str(tmp_path / "coach.db"))
+    _seed_test_db(api.DB_PATH)
+    models = _FakeModels("not json")
+    monkeypatch.setattr("backend.squad_ai.genai.Client", lambda api_key: SimpleNamespace(models=models))
+    client = TestClient(api.app)
+    body = {"player_ids": ["p1"], "user_focus": "Wide attacks"}
+    assert client.post("/api/analyze", json=body).status_code == 400
+    body["api_key"] = "dummy-secret"
+    assert client.post("/api/analyze", json=body).status_code == 502
+    assert "Wide attacks" in models.last_prompt
+    assert "dummy-secret" not in models.last_prompt
+    body["user_query"] = "How to train?"
+    models.reply_text = "Try tight possession."
+    assert client.post("/api/chat", json=body).json()["reply"] == models.reply_text
+    assert "Wide attacks" in models.last_prompt
+    body["player_ids"] *= 2
+    assert client.post("/api/analyze", json=body).status_code == 400
+
+
+def test_overload_is_ranked():
+    result = compute_squad_diagnostics({"overload": 88, "quick_counter": 85}, [])
+    assert result["recommended_manager_playstyle"] == "Overload"
+
+
+def test_full_plan_uses_every_card_once_and_rejects_bad_lineups():
+    from backend.report import PRESETS, Report, materialize
+
+    shape = "4-3-3"
+    cards = [
+        {"id": str(i), "name": f"Card {i}", "position": slot["pos"]}
+        for i, slot in enumerate(PRESETS[shape] + [{"pos": "CF"}])
+    ]
+    report = Report.model_validate({
+        "best_formation": shape, "alternative_formation": "4-2-1-3",
+        "recommended_playstyle": "Quick Counter", "playstyle_reasoning": "High press",
+        "starting_xi": [
+            {"slot_index": i, "player_id": str(i), "role_note": "Cover"}
+            for i in reversed(range(11))
+        ],
+        "bench": [{"player_id": "11", "recommended_sub_for": "Card 9",
+                   "sub_minute": "65", "reason": "Stamina"}],
+        "player_skill_advice": [
+            {"player_id": card["id"], "progression_focus": "Stamina",
+             "recommended_add_skills": ["Heading", "Super-sub"], "why": "Press"}
+            for card in cards
+        ],
+        "individual_instructions": {"attacking": [], "defensive": []},
+        "ingame_techniques": {
+            "how_to_play": "Press", "build_up_and_attack": ["Play wide"],
+            "when_to_pass": ["On the run"], "defending_and_pressing": ["Screen"],
+            "second_half_plan": "Check stamina", "opponent_plans": ["A", "B", "C"],
+        },
+        "captain_plan": "Card 0", "suggested_signings": [], "summary_markdown": "Ok",
+    })
+    slots = [{"player_id": "11", "custom_skills": ["A", "B", "C", "D", "E"]}]
+    result = materialize(report, cards, slots)
+    assert result["starting_xi"][0]["assigned_position"] == "GK"
+    assert result["bench"][0]["player_name"] == "Card 11"
+    assert result["player_skill_advice"][-1]["recommended_add_skills"] == []
+    for bad_id in ("unknown", "0"):
+        report.bench[0].player_id = bad_id
+        with pytest.raises(ValueError):
+            materialize(report, cards, slots)
+
+
+def test_reviewed_notes_are_searchable():
+    context = TacticalKnowledgeBase().retrieve("cursor switching Quick Counter pressure", 3)
+    assert "newly selected CB" in context

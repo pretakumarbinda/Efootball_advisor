@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from contextlib import contextmanager
 from typing import Any, Literal
 
 import requests
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from efootball_store import (
+from backend.efootball_store import (
     DEFAULT_DB_PATH,
     get_or_fetch_manager,
     get_or_fetch_player,
@@ -26,13 +27,14 @@ from efootball_store import (
     parse_manager_row,
     parse_player_row,
 )
-from squad_ai import EFootballSquadAI, compute_squad_diagnostics
+from google.genai.errors import ClientError
+from backend.squad_ai import IncompleteSquad, EFootballSquadAI, compute_squad_diagnostics
 
 DB_PATH = os.getenv("EFOOTBALL_DB_PATH", DEFAULT_DB_PATH)
 
 app = FastAPI(
     title="eFootball AI Squad Advisor API",
-    version="2.0.0",
+    version="1.0.0",
     description="Squad builder, on-demand efhub player/manager cache, and AI tactical coaching.",
 )
 
@@ -61,7 +63,7 @@ class SquadSlotInput(BaseModel):
     role_group: Literal["XI", "BENCH"] = "XI"
     assigned_position: str = ""
     player_id: str
-    custom_skills: list[str] = Field(default_factory=list)
+    custom_skills: list[str] = Field(default_factory=list, max_length=5)
 
 
 class SquadSaveRequest(BaseModel):
@@ -93,14 +95,9 @@ class ChatMessage(BaseModel):
     content: str
 
 
-class ChatRequest(BaseModel):
-    api_key: str | None = None
-    manager_id: str | None = None
-    player_ids: list[str] = Field(default_factory=list)
-    squad_slots: list[SquadSlotInput] = Field(default_factory=list)
+class ChatRequest(AnalyzeRequest):
     user_query: str = Field(..., min_length=1)
     chat_history: list[ChatMessage] = Field(default_factory=list)
-    language: Literal["en", "bn_en"] = "bn_en"
 
 
 def _resolve_api_key(provided: str | None) -> str:
@@ -108,7 +105,7 @@ def _resolve_api_key(provided: str | None) -> str:
     if not key:
         raise HTTPException(
             status_code=400,
-            detail="Gemini API key is required (enter it in the top bar or set GEMINI_API_KEY).",
+            detail="Gemini API key is required (enter it under Google AI Studio or set GEMINI_API_KEY).",
         )
     return key
 
@@ -208,19 +205,7 @@ def list_managers(
         if query_clean:
             like = f"%{query_clean}%"
             rows = conn.execute(
-                "SELECT * FROM managers WHERE name LIKE ? OR id LIKE ? ORDER BY GREATEST(long_ball_counter, quick_counter, possession_game) DESC, name ASC LIMIT ?",
-                (like, like, limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM managers ORDER BY name ASC LIMIT ?", (limit,)
-            ).fetchall()
-    except Exception:
-        # SQLite <3.44 fallback without GREATEST
-        if query_clean:
-            like = f"%{query_clean}%"
-            rows = conn.execute(
-                "SELECT * FROM managers WHERE name LIKE ? OR id LIKE ? ORDER BY MAX(long_ball_counter, quick_counter, possession_game) DESC, name ASC LIMIT ?",
+                "SELECT * FROM managers WHERE name LIKE ? OR id LIKE ? ORDER BY MAX(long_ball_counter, quick_counter, possession_game, out_wide, long_ball, overload) DESC, name ASC LIMIT ?",
                 (like, like, limit),
             ).fetchall()
         else:
@@ -239,7 +224,7 @@ def list_managers(
         results.append(item)
         seen_ids.add(str(item["id"]))
 
-    if include_index and query_clean and len(results) < limit:
+    if include_index and len(results) < limit:
         ql = query_clean.lower()
         for idx_item in load_managers_index():
             mid = str(idx_item["i"])
@@ -317,6 +302,8 @@ def list_players(
 
     conn = init_db(DB_PATH)
     try:
+        use_index = include_index and pos_clean == "ALL" and style_clean == "ALL"
+        cached = {str(r[0]) for r in conn.execute("SELECT id FROM players")} if use_index else set()
         db_total = conn.execute(
             f"SELECT COUNT(*) FROM players {where_sql}", params
         ).fetchone()[0]
@@ -328,41 +315,31 @@ def list_players(
         conn.close()
 
     items = []
-    seen_ids = set()
     for r in rows:
         item = parse_player_row(dict(r))
         item["in_db"] = True
         item["image_src"] = _player_image_src(str(item["id"]), item.get("image_url"))
         items.append(item)
-        seen_ids.add(str(item["id"]))
 
-    # Surface uncached matches from the 51k players_index.json when searching by name/ID
     index_matches_count = 0
-    if include_index and query_clean and pos_clean == "ALL" and style_clean == "ALL":
-        ql = query_clean.lower()
-        for idx_item in load_players_index():
-            pid = str(idx_item["i"])
-            name = idx_item.get("e") or ""
-            if ql in name.lower() or ql in pid:
-                if pid not in seen_ids:
-                    index_matches_count += 1
-                    if len(items) < limit:
-                        items.append(
-                            {
-                                "id": pid,
-                                "name": name,
-                                "position": "INDEX",
-                                "ovr": idx_item.get("o", 0),
-                                "playing_style": "Click Add to fetch full profile",
-                                "team": "",
-                                "skills": [],
-                                "additional_positions": [],
-                                "stats": {},
-                                "in_db": False,
-                                "image_src": _player_image_src(pid, None),
-                            }
-                        )
-                        seen_ids.add(pid)
+    if use_index:
+        start = max(0, offset - db_total)
+        ql = query_clean.casefold()
+        for card in load_players_index():
+            pid = str(card["i"])
+            name = card.get("e") or ""
+            if pid in cached or (ql and ql not in name.casefold() and ql not in pid):
+                continue
+            cached.add(pid)
+            index_matches_count += 1
+            if index_matches_count <= start or len(items) >= limit:
+                continue
+            items.append({
+                "id": pid, "name": name, "position": "INDEX", "ovr": card.get("o", 0),
+                "playing_style": "Add to load profile", "team": "", "skills": [],
+                "additional_positions": [], "stats": {}, "in_db": False,
+                "image_src": _player_image_src(pid, None),
+            })
 
     return {
         "items": items,
@@ -527,13 +504,28 @@ def analyze_diagnostics(payload: DiagnosticsRequest):
     return compute_squad_diagnostics(manager, players)
 
 
-@app.post("/api/analyze")
-def analyze_squad(payload: AnalyzeRequest):
+@contextmanager
+def coach_session(payload: AnalyzeRequest):
     if not payload.player_ids:
         raise HTTPException(status_code=400, detail="Select at least 1 player first.")
     key = _resolve_api_key(payload.api_key)
     try:
-        engine = EFootballSquadAI(api_key=key, db_path=DB_PATH)
+        yield EFootballSquadAI(api_key=key, db_path=DB_PATH)
+    except HTTPException:
+        raise
+    except IncompleteSquad as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ClientError as exc:
+        if exc.code == 429:
+            raise HTTPException(429, "Gemini quota reached. Check AI Studio or try later.") from None
+        raise HTTPException(400, "Gemini rejected the request. Check your key and model access in AI Studio.") from None
+    except Exception:
+        raise HTTPException(502, "The coach could not return a usable response. Please retry.") from None
+
+
+@app.post("/api/analyze")
+def analyze_squad(payload: AnalyzeRequest):
+    with coach_session(payload) as engine:
         return engine.analyze_squad_structured(
             manager_id=payload.manager_id,
             player_ids=payload.player_ids,
@@ -541,32 +533,23 @@ def analyze_squad(payload: AnalyzeRequest):
             squad_slots=[s.model_dump() for s in payload.squad_slots],
             user_focus=payload.user_focus,
         )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
 
 
 @app.post("/api/chat")
 def chat_with_coach(payload: ChatRequest):
-    if not payload.player_ids:
-        raise HTTPException(status_code=400, detail="Select at least 1 player first.")
-    key = _resolve_api_key(payload.api_key)
-    try:
-        engine = EFootballSquadAI(api_key=key, db_path=DB_PATH)
+    with coach_session(payload) as engine:
         reply = engine.analyze_squad_and_chat(
             manager_id=payload.manager_id,
             player_ids=payload.player_ids,
             user_query=payload.user_query,
+            user_focus=payload.user_focus,
             chat_history=[m.model_dump() for m in payload.chat_history],
             language=payload.language,
             squad_slots=[s.model_dump() for s in payload.squad_slots],
         )
         return {"reply": reply}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
 
 
 # Serve production React bundle if built into frontend/dist

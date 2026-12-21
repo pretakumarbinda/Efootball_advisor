@@ -137,6 +137,7 @@ export function chatWithCoach(payload: {
   player_ids: string[];
   squad_slots: SquadSlot[];
   user_query: string;
+  user_focus?: string;
   chat_history: ChatMessage[];
   language: LanguageMode;
 }) {

@@ -1,0 +1,4 @@
+# YouTube channels or playlists to scrape (one URL or @handle per line).
+# Lines starting with # are ignored.
+https://www.youtube.com/@tacticaleFootballlab/videos
+https://www.youtube.com/@eFootballLabYT/videos
