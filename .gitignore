@@ -36,3 +36,7 @@ vinicius_sample.json
 test.py
 test2.py
 parse_test.py
+
+*.tsbuildinfo
+efootball_yt_pipeline/data/
+data/video_drafts.json

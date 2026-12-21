@@ -20,7 +20,8 @@ export const SkillModal: React.FC<SkillModalProps> = ({
   const [customInput, setCustomInput] = useState("");
 
   const baseSkills = player.skills ?? [];
-  const baseNormalized = new Set(baseSkills.map((s) => s.toLowerCase()));
+  const normalize = (s: string) => s.replace(/[-\s]/g, "").toLowerCase().replace(/^longrangedrive$/, "longrangecurler");
+  const baseNormalized = new Set(baseSkills.map(normalize));
 
   const toggleSkill = (skill: string) => {
     if (selected.includes(skill)) {
@@ -33,7 +34,7 @@ export const SkillModal: React.FC<SkillModalProps> = ({
 
   const addCustom = () => {
     const clean = customInput.trim();
-    if (!clean || selected.includes(clean) || selected.length >= 5) return;
+    if (!clean || baseNormalized.has(normalize(clean)) || selected.some(s => normalize(s) === normalize(clean)) || selected.length >= 5) return;
     setSelected([...selected, clean]);
     setCustomInput("");
   };
@@ -129,17 +130,15 @@ export const SkillModal: React.FC<SkillModalProps> = ({
 
             <div className="flex flex-wrap gap-1.5 mb-3">
               {POPULAR_ADD_SKILLS.map((skill) => {
-                const normalized = skill.replace(/[-\s]/g, "").toLowerCase();
-                const alreadyBase = Array.from(baseNormalized).some(
-                  (b) => b.replace(/[-\s]/g, "") === normalized
-                );
-                const isSelected = selected.includes(skill);
+                const alreadyBase = baseNormalized.has(normalize(skill));
+                const selectedSkill = selected.find(s => normalize(s) === normalize(skill));
+                const isSelected = !!selectedSkill;
                 return (
                   <button
                     key={skill}
                     type="button"
                     disabled={alreadyBase || (!isSelected && selected.length >= 5)}
-                    onClick={() => toggleSkill(skill)}
+                    onClick={() => toggleSkill(selectedSkill || skill)}
                     className={`text-xs px-2.5 py-1 rounded-full border transition ${
                       alreadyBase
                         ? "bg-slate-800/40 text-slate-500 border-slate-800 cursor-not-allowed line-through"

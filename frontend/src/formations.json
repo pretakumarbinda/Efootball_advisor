@@ -1,0 +1,80 @@
+{
+  "4-2-1-3": [
+    { "slot_index": 0, "pos": "GK", "x": 50, "y": 90 },
+    { "slot_index": 1, "pos": "LB", "x": 16, "y": 72 },
+    { "slot_index": 2, "pos": "CB", "x": 38, "y": 75 },
+    { "slot_index": 3, "pos": "CB", "x": 62, "y": 75 },
+    { "slot_index": 4, "pos": "RB", "x": 84, "y": 72 },
+    { "slot_index": 5, "pos": "DMF", "x": 37, "y": 56 },
+    { "slot_index": 6, "pos": "CMF", "x": 63, "y": 54 },
+    { "slot_index": 7, "pos": "AMF", "x": 50, "y": 37 },
+    { "slot_index": 8, "pos": "LWF", "x": 20, "y": 21 },
+    { "slot_index": 9, "pos": "CF", "x": 50, "y": 14 },
+    { "slot_index": 10, "pos": "RWF", "x": 80, "y": 21 }
+  ],
+  "4-1-2-3": [
+    { "slot_index": 0, "pos": "GK", "x": 50, "y": 90 },
+    { "slot_index": 1, "pos": "LB", "x": 16, "y": 72 },
+    { "slot_index": 2, "pos": "CB", "x": 38, "y": 75 },
+    { "slot_index": 3, "pos": "CB", "x": 62, "y": 75 },
+    { "slot_index": 4, "pos": "RB", "x": 84, "y": 72 },
+    { "slot_index": 5, "pos": "DMF", "x": 50, "y": 58 },
+    { "slot_index": 6, "pos": "AMF", "x": 34, "y": 40 },
+    { "slot_index": 7, "pos": "AMF", "x": 66, "y": 40 },
+    { "slot_index": 8, "pos": "LWF", "x": 18, "y": 21 },
+    { "slot_index": 9, "pos": "CF", "x": 50, "y": 14 },
+    { "slot_index": 10, "pos": "RWF", "x": 82, "y": 21 }
+  ],
+  "4-2-2-2": [
+    { "slot_index": 0, "pos": "GK", "x": 50, "y": 90 },
+    { "slot_index": 1, "pos": "LB", "x": 16, "y": 72 },
+    { "slot_index": 2, "pos": "CB", "x": 38, "y": 75 },
+    { "slot_index": 3, "pos": "CB", "x": 62, "y": 75 },
+    { "slot_index": 4, "pos": "RB", "x": 84, "y": 72 },
+    { "slot_index": 5, "pos": "DMF", "x": 37, "y": 57 },
+    { "slot_index": 6, "pos": "DMF", "x": 63, "y": 57 },
+    { "slot_index": 7, "pos": "AMF", "x": 28, "y": 36 },
+    { "slot_index": 8, "pos": "AMF", "x": 72, "y": 36 },
+    { "slot_index": 9, "pos": "CF", "x": 37, "y": 16 },
+    { "slot_index": 10, "pos": "CF", "x": 63, "y": 16 }
+  ],
+  "4-3-3": [
+    { "slot_index": 0, "pos": "GK", "x": 50, "y": 90 },
+    { "slot_index": 1, "pos": "LB", "x": 16, "y": 72 },
+    { "slot_index": 2, "pos": "CB", "x": 38, "y": 75 },
+    { "slot_index": 3, "pos": "CB", "x": 62, "y": 75 },
+    { "slot_index": 4, "pos": "RB", "x": 84, "y": 72 },
+    { "slot_index": 5, "pos": "CMF", "x": 28, "y": 48 },
+    { "slot_index": 6, "pos": "DMF", "x": 50, "y": 57 },
+    { "slot_index": 7, "pos": "CMF", "x": 72, "y": 48 },
+    { "slot_index": 8, "pos": "LWF", "x": 20, "y": 21 },
+    { "slot_index": 9, "pos": "CF", "x": 50, "y": 14 },
+    { "slot_index": 10, "pos": "RWF", "x": 80, "y": 21 }
+  ],
+  "3-2-4-1": [
+    { "slot_index": 0, "pos": "GK", "x": 50, "y": 90 },
+    { "slot_index": 1, "pos": "CB", "x": 26, "y": 74 },
+    { "slot_index": 2, "pos": "CB", "x": 50, "y": 76 },
+    { "slot_index": 3, "pos": "CB", "x": 74, "y": 74 },
+    { "slot_index": 4, "pos": "DMF", "x": 37, "y": 57 },
+    { "slot_index": 5, "pos": "DMF", "x": 63, "y": 57 },
+    { "slot_index": 6, "pos": "LMF", "x": 14, "y": 39 },
+    { "slot_index": 7, "pos": "AMF", "x": 38, "y": 36 },
+    { "slot_index": 8, "pos": "AMF", "x": 62, "y": 36 },
+    { "slot_index": 9, "pos": "RMF", "x": 86, "y": 39 },
+    { "slot_index": 10, "pos": "CF", "x": 50, "y": 15 }
+  ],
+  "5-2-1-2": [
+    { "slot_index": 0, "pos": "GK", "x": 50, "y": 90 },
+    { "slot_index": 1, "pos": "LB", "x": 14, "y": 68 },
+    { "slot_index": 2, "pos": "CB", "x": 33, "y": 76 },
+    { "slot_index": 3, "pos": "CB", "x": 50, "y": 77 },
+    { "slot_index": 4, "pos": "CB", "x": 67, "y": 76 },
+    { "slot_index": 5, "pos": "RB", "x": 86, "y": 68 },
+    { "slot_index": 6, "pos": "DMF", "x": 38, "y": 54 },
+    { "slot_index": 7, "pos": "CMF", "x": 62, "y": 54 },
+    { "slot_index": 8, "pos": "AMF", "x": 50, "y": 36 },
+    { "slot_index": 9, "pos": "CF", "x": 37, "y": 16 },
+    { "slot_index": 10, "pos": "CF", "x": 63, "y": 16 }
+  ]
+}

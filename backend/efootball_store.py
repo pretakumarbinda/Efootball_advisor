@@ -12,8 +12,8 @@ from typing import Any
 import requests
 
 DEFAULT_DB_PATH = "efootball.db"
-PLAYERS_INDEX_PATH = "players_index.json"
-MANAGERS_INDEX_PATH = "managers_index.json"
+PLAYERS_INDEX_PATH = "data/players_index.json"
+MANAGERS_INDEX_PATH = "data/managers_index.json"
 MANAGER_IMG_DIR = "card_images/managers"
 PLAYER_IMG_DIR = "card_images/players"
 

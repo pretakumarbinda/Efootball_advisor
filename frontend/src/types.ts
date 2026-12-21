@@ -73,7 +73,9 @@ export interface TacticalAnalysis {
   alternative_formation: string;
   recommended_playstyle: string;
   playstyle_reasoning: string;
+  captain_plan: string;
   starting_xi: Array<{
+    slot_index: number;
     player_id: string;
     player_name: string;
     assigned_position: string;
@@ -107,6 +109,7 @@ export interface TacticalAnalysis {
     when_to_pass: string[];
     defending_and_pressing: string[];
     second_half_plan: string;
+    opponent_plans: string[];
   };
   suggested_signings: Array<{
     position: string;

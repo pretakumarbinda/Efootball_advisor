@@ -1,7 +1,7 @@
 import argparse
 import time
 
-from efootball_store import (
+from backend.efootball_store import (
     DEFAULT_DB_PATH,
     fetch_player_from_efhub,
     init_db,

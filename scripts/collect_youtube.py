@@ -10,7 +10,7 @@ import yt_dlp
 from google import genai
 from youtube_transcript_api import YouTubeTranscriptApi
 
-OUTPUT_JSON = "youtube_knowledge.json"
+OUTPUT_JSON = "data/video_drafts.json"
 
 YOUTUBE_URLS = [
     "https://youtu.be/Fam6kiLXnuA",
@@ -115,7 +115,7 @@ Video Title: {title}
 Transcript:
 {transcript[:12000]}
 """
-    response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    response = client.models.generate_content(model=os.getenv("GEMINI_MODEL", "gemini-flash-latest"), contents=prompt)
     return (response.text or "").strip()
 
 

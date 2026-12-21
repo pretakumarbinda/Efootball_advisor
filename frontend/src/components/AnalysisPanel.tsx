@@ -34,6 +34,10 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   const [activeTab, setActiveTab] = useState<TabId>("formation");
   const [chatInput, setChatInput] = useState("");
 
+  React.useEffect(() => {
+    if (analysis) setActiveTab("formation");
+  }, [analysis]);
+
   const tabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "formation", label: "Formation & XI", icon: <Target className="w-4 h-4" /> },
     { id: "instructions", label: "Instructions", icon: <Sliders className="w-4 h-4" /> },
@@ -51,7 +55,7 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
   };
 
   return (
-    <section className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden shadow-xl">
+    <section id="coach" className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden shadow-xl">
       <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-950/60">
         <div className="flex flex-wrap gap-1.5">
           {tabs.map((tab) => (
@@ -128,6 +132,10 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               </div>
             </div>
 
+            <div className="bg-slate-950/60 rounded-xl p-4 text-sm">
+              <h4 className="text-emerald-300 font-bold mb-1">Captain &amp; handover</h4>
+              {analysis.captain_plan}
+            </div>
             {analysis.starting_xi?.length > 0 && (
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
@@ -260,6 +268,13 @@ export const AnalysisPanel: React.FC<AnalysisPanelProps> = ({
               <p className="text-xs sm:text-sm text-slate-200 leading-relaxed whitespace-pre-line">
                 {analysis.ingame_techniques?.how_to_play}
               </p>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-4">
+              <h4 className="text-emerald-300 font-bold text-sm">Against different opponents</h4>
+              <ul className="mt-2 space-y-2 text-sm list-disc pl-4">
+                {analysis.ingame_techniques.opponent_plans.map((plan, i) => <li key={i}>{plan}</li>)}
+              </ul>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

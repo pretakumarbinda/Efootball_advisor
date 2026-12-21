@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { ManagerSearch } from "./components/ManagerSearch";
+import { CoachSetup } from "./components/CoachSetup";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bookmark,
   ChevronLeft,
   ChevronRight,
   FolderOpen,
-  KeyRound,
   Languages,
   Loader2,
   Plus,
@@ -23,7 +24,6 @@ import {
   fetchDiagnostics,
   fetchFilters,
   fetchHealth,
-  fetchManager,
   fetchPlayer,
   listSavedSquads,
   loadSavedSquad,
@@ -84,7 +84,8 @@ function findBestOpenSlotIndex(
   );
   if (fam) return fam.slot_index;
 
-  const firstOpen = preset.find((t) => !occupied.has(t.slot_index));
+  if (player.position === "GK") return null;
+  const firstOpen = preset.find((t) => t.pos !== "GK" && !occupied.has(t.slot_index));
   return firstOpen ? firstOpen.slot_index : null;
 }
 
@@ -93,18 +94,19 @@ export default function App() {
   const [health, setHealth] = useState<{
     db_players: number;
     db_managers: number;
+    index_managers: number;
     index_players: number;
     has_env_gemini_key: boolean;
   } | null>(null);
-  const [apiKey, setApiKey] = useState<string>(
-    () => localStorage.getItem("ef_gemini_key") || ""
-  );
+  const [apiKey, setApiKey] = useState("");
+  const [focus, setFocus] = useState("");
+  const [opponent, setOpponent] = useState("Any opponent");
+  const revision = useRef(0);
+  const applied = useRef(false);
   const [language, setLanguage] = useState<LanguageMode>("bn_en");
   const [errorBanner, setErrorBanner] = useState<string>("");
 
   // Managers
-  const [managers, setManagers] = useState<Manager[]>([]);
-  const [managerQuery, setManagerQuery] = useState("");
   const [selectedManager, setSelectedManager] = useState<Manager | null>(null);
 
   // Players Catalog
@@ -120,7 +122,7 @@ export default function App() {
 
   // Squad State
   const [formation, setFormation] = useState("4-2-1-3");
-  const [playstyle, setPlaystyle] = useState("Long Ball Counter");
+  const [playstyle, setPlaystyle] = useState("");
   const [squadName, setSquadName] = useState("My Main Squad");
   const [activeSquadId, setActiveSquadId] = useState<string | null>(null);
   const [savedSquads, setSavedSquads] = useState<SavedSquadSummary[]>([]);
@@ -151,14 +153,38 @@ export default function App() {
   );
   const squadIdSet = useMemo(() => new Set(allSquadPlayerIds), [allSquadPlayerIds]);
 
-  const handleSaveApiKey = (val: string) => {
-    setApiKey(val);
-    localStorage.setItem("ef_gemini_key", val);
-  };
+  useEffect(() => {
+    revision.current++;
+    if (applied.current) {
+      applied.current = false;
+      return;
+    }
+    setAnalysis(null);
+    setShowAiPitch(false);
+    setChatMessages([]);
+  }, [allSlots, selectedManager, language, opponent, focus, formation]);
+
+  useEffect(() => {
+    if (errorBanner) document.getElementById("error")?.scrollIntoView({block: "center"});
+  }, [errorBanner]);
+
+  function coachReady() {
+    if (!allSlots.length) {
+      setErrorBanner("Add a player before asking the coach.");
+      return false;
+    }
+    if (!apiKey && !health?.has_env_gemini_key) {
+      setErrorBanner("Paste a Gemini key from Google AI Studio to use the coach.");
+      document.getElementById("gemini-key")?.focus();
+      return false;
+    }
+    return true;
+  }
 
   // Initial load
   useEffect(() => {
-    fetchHealth().then(setHealth).catch(() => {});
+    localStorage.removeItem("ef_gemini_key");
+    fetchHealth().then(setHealth).catch(() => setErrorBanner("Cannot reach the squad server. Check that the API is running."));
     fetchFilters()
       .then((res) => setAvailableStyles(res.playing_styles))
       .catch(() => {});
@@ -167,26 +193,20 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Load Managers
+  // Initial default only. Never overwrite a manager selected during loading.
   useEffect(() => {
-    const timer = setTimeout(() => {
-      searchManagers(managerQuery, 40)
-        .then((res) => {
-          setManagers(res.items);
-          if (!selectedManager && res.items.length > 0) {
-            const arteta = res.items.find((m) =>
-              m.name.toLowerCase().includes("arteta")
-            );
-            setSelectedManager(arteta || res.items[0]);
-          }
-        })
-        .catch(() => {});
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [managerQuery, selectedManager]);
+    let active = true;
+    searchManagers("", 40).then(({ items }) => {
+      if (!active) return;
+      const cached = items.filter(m => m.in_db);
+      const initial = cached.find(m => m.name.toLowerCase().includes("arteta")) ?? cached[0];
+      if (initial) setSelectedManager(current => current ?? initial);
+    }).catch(() => setErrorBanner("Could not load managers. Try the manager search."));
+    return () => { active = false; };
+  }, []);
 
   // Load Catalog Players
-  const loadCatalog = useCallback(async () => {
+  const loadCatalog = useCallback(async (signal: AbortSignal) => {
     setCatalogLoading(true);
     try {
       const res = await searchPlayers({
@@ -196,20 +216,20 @@ export default function App() {
         limit: 18,
         offset,
       });
+      if (signal.aborted) return;
       setCatalogPlayers(res.items);
-      setCatalogTotal(res.db_total);
+      setCatalogTotal(res.db_total + res.index_extra);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Failed to load players");
     } finally {
-      setCatalogLoading(false);
+      if (!signal.aborted) setCatalogLoading(false);
     }
   }, [searchQ, posFilter, styleFilter, offset]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      loadCatalog();
-    }, 200);
-    return () => clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = setTimeout(() => loadCatalog(controller.signal), 200);
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [loadCatalog]);
 
   // Live zero-key diagnostics whenever squad or manager changes
@@ -218,30 +238,16 @@ export default function App() {
       setDiagnostics(null);
       return;
     }
+    let current = true;
     fetchDiagnostics(selectedManager?.id ?? null, allSquadPlayerIds)
       .then((res) => {
+        if (!current) return;
         setDiagnostics(res);
-        if (res.recommended_manager_playstyle) {
-          setPlaystyle(res.recommended_manager_playstyle);
-        }
+
       })
       .catch(() => {});
+    return () => { current = false; };
   }, [selectedManager, allSquadPlayerIds]);
-
-  const handleSelectManager = async (mgrId: string) => {
-    const found = managers.find((m) => m.id === mgrId);
-    if (found && found.in_db) {
-      setSelectedManager(found);
-      return;
-    }
-    try {
-      const fullMgr = await fetchManager(mgrId);
-      setSelectedManager(fullMgr);
-      setManagers((prev) => [fullMgr, ...prev.filter((m) => m.id !== mgrId)]);
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : "Failed to load manager");
-    }
-  };
 
   const ensureFullPlayer = async (p: Player): Promise<Player> => {
     if (p.in_db && p.stats && Object.keys(p.stats).length > 0) {
@@ -263,7 +269,15 @@ export default function App() {
     if (squadIdSet.has(p.id)) return;
     setErrorBanner("");
     try {
+      const before = revision.current;
       const full = await ensureFullPlayer(p);
+      if (before !== revision.current) {
+        setErrorBanner("The squad changed while the card loaded. Add the card again.");
+        return;
+      }
+      if (full.playing_style) {
+        setAvailableStyles(prev => prev.includes(full.playing_style) ? prev : [...prev, full.playing_style].sort());
+      }
       setSquadPlayersMap((prev) => ({ ...prev, [full.id]: full }));
 
       if (target === "XI") {
@@ -344,7 +358,7 @@ export default function App() {
     if (!player) return;
     const openIdx = findBestOpenSlotIndex(formation, player, xiSlots);
     if (openIdx === null) {
-      setErrorBanner("Starting XI is full (11/11). Remove one XI slot first.");
+      setErrorBanner("No suitable slot is open. Free a goalkeeper or outfield slot first.");
       return;
     }
     const preset = FORMATION_PRESETS[formation] ?? FORMATION_PRESETS["4-2-1-3"];
@@ -389,7 +403,7 @@ export default function App() {
         name: squadName,
         manager_id: selectedManager?.id ?? null,
         formation,
-        playstyle,
+        playstyle: playstyle || diagnostics?.recommended_manager_playstyle || "",
         slots: allSlots,
       });
       setActiveSquadId(saved.id);
@@ -401,7 +415,13 @@ export default function App() {
   };
 
   const handleLoadSquad = async (squadId: string) => {
-    if (!squadId) return;
+    if (!squadId) {
+      setActiveSquadId(null);
+      setSquadName("New squad");
+      setXiSlots([]);
+      setBenchSlots([]);
+      return;
+    }
     setErrorBanner("");
     try {
       const loaded = await loadSavedSquad(squadId);
@@ -409,7 +429,7 @@ export default function App() {
       setSquadName(loaded.name);
       setFormation(loaded.formation || "4-2-1-3");
       setPlaystyle(loaded.playstyle || "Long Ball Counter");
-      if (loaded.manager) setSelectedManager(loaded.manager);
+      setSelectedManager(loaded.manager);
 
       const pMap: Record<string, Player> = {};
       for (const p of loaded.players) {
@@ -426,7 +446,7 @@ export default function App() {
   };
 
   const handleDeleteSquad = async () => {
-    if (!activeSquadId) return;
+    if (!activeSquadId || !window.confirm("Delete this saved squad?")) return;
     try {
       await deleteSavedSquad(activeSquadId);
       setActiveSquadId(null);
@@ -438,21 +458,26 @@ export default function App() {
   };
 
   const handleAnalyze = async () => {
-    if (allSquadPlayerIds.length === 0) {
-      setErrorBanner("Add players to your squad before running AI analysis.");
+    if (!coachReady()) return;
+    if (!selectedManager) {
+      setErrorBanner("Select a manager for your match plan.");
       return;
     }
+    const request = revision.current;
     setErrorBanner("");
     setAnalyzing(true);
     try {
       const result = await analyzeSquad({
+        user_focus: [opponent, focus].join(" • "),
         api_key: apiKey || undefined,
         manager_id: selectedManager?.id ?? null,
         player_ids: allSquadPlayerIds,
         squad_slots: allSlots,
         language,
       });
+      if (request !== revision.current) return;
       setAnalysis(result);
+      document.getElementById("coach")?.scrollIntoView();
       setShowAiPitch(true);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "AI analysis failed");
@@ -462,6 +487,8 @@ export default function App() {
   };
 
   const handleSendChat = async (query: string) => {
+    if (!coachReady()) return;
+    const request = revision.current;
     const nextHistory: ChatMessage[] = [...chatMessages, { role: "user", content: query }];
     setChatMessages(nextHistory);
     setChatLoading(true);
@@ -474,8 +501,14 @@ export default function App() {
         squad_slots: allSlots,
         user_query: query,
         chat_history: chatMessages,
+        user_focus: [opponent, focus, analysis && JSON.stringify({
+          shape: analysis.best_formation, style: analysis.recommended_playstyle,
+          lineup: analysis.starting_xi, bench: analysis.bench, captain: analysis.captain_plan,
+          instructions: analysis.individual_instructions,
+        })].filter(Boolean).join(" • "),
         language,
       });
+      if (request !== revision.current) return;
       setChatMessages([...nextHistory, { role: "assistant", content: res.reply }]);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Chat failed");
@@ -500,7 +533,7 @@ export default function App() {
       const pid = String(aiSlot.player_id);
       if (!squadPlayersMap[pid]) return;
       const existing = allSlots.find((s) => s.player_id === pid);
-      const tpl = preset[idx];
+      const tpl = preset[aiSlot.slot_index];
       nextXi.push({
         slot_index: tpl ? tpl.slot_index : idx,
         role_group: "XI",
@@ -515,7 +548,9 @@ export default function App() {
       const remainingBench = allSlots
         .filter((s) => !usedIds.has(s.player_id))
         .map((s, idx) => ({ ...s, role_group: "BENCH" as const, slot_index: idx }));
+      applied.current = true;
       setXiSlots(nextXi);
+      document.getElementById("pitch")?.scrollIntoView();
       setBenchSlots(remainingBench);
       setShowAiPitch(false);
     }
@@ -531,16 +566,14 @@ export default function App() {
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-[1440px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center shadow-lg shadow-emerald-500/20">
-              eF
-            </div>
+            <img src="/efootball.svg" width="36" height="36" alt="" />
             <div>
               <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-white">
                 eFootball AI Squad Advisor
               </h1>
               <p className="text-[11px] text-slate-400">
                 {health
-                  ? `${health.db_players} cached • ${health.index_players.toLocaleString()} searchable players • ${health.db_managers} managers`
+                  ? `${health.db_players} cached • ${health.index_players.toLocaleString()} searchable players • ${health.index_managers.toLocaleString()} managers`
                   : "Loading database..."}
               </p>
             </div>
@@ -576,28 +609,14 @@ export default function App() {
               </button>
             </div>
 
-            {/* Gemini API Key */}
-            <div className="flex items-center gap-1.5 rounded-xl bg-slate-900 border border-slate-800 px-2.5 py-1">
-              <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => handleSaveApiKey(e.target.value)}
-                placeholder={
-                  health?.has_env_gemini_key
-                    ? "Using server GEMINI_API_KEY"
-                    : "Paste Gemini API Key..."
-                }
-                className="w-44 bg-transparent text-xs text-white placeholder:text-slate-500 focus:outline-none"
-              />
-            </div>
           </div>
         </div>
       </header>
 
       <main className="max-w-[1440px] mx-auto px-4 py-5 space-y-5">
+        <CoachSetup apiKey={apiKey} onKey={setApiKey} serverKey={!!health?.has_env_gemini_key} />
         {errorBanner && (
-          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-2.5 text-xs sm:text-sm text-rose-200 flex items-center justify-between">
+          <div id="error" role="alert" className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-2.5 text-xs sm:text-sm text-rose-200 flex items-center justify-between">
             <span>{errorBanner}</span>
             <button
               type="button"
@@ -641,34 +660,18 @@ export default function App() {
                     <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                       Out Wide {selectedManager.out_wide ?? "-"}
                     </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800">Long Ball {selectedManager.long_ball}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-800">Overload {selectedManager.overload}</span>
                   </div>
                 )}
               </div>
             </div>
 
-            <div className="w-full sm:w-64 space-y-1.5">
-              <input
-                type="text"
-                value={managerQuery}
-                onChange={(e) => setManagerQuery(e.target.value)}
-                placeholder="Filter 1,000 managers..."
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-400"
-              />
-              <select
-                value={selectedManager?.id ?? ""}
-                onChange={(e) => handleSelectManager(e.target.value)}
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-400"
-              >
-                {managers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                    {m.in_db
-                      ? ` (LBC:${m.long_ball_counter} QC:${m.quick_counter} Poss:${m.possession_game})`
-                      : " [Fetch from efhub]"}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <ManagerSearch selected={selectedManager} onSelect={manager => {
+              setPlaystyle("");
+              setSelectedManager(manager);
+              setErrorBanner("");
+            }} />
           </div>
 
           {/* Saved Squads Controls */}
@@ -710,7 +713,7 @@ export default function App() {
               onChange={(e) => handleLoadSquad(e.target.value)}
               className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-400"
             >
-              <option value="">Load a saved squad ({savedSquads.length})...</option>
+              <option value="">New squad · {savedSquads.length} saved</option>
               {savedSquads.map((sq) => (
                 <option key={sq.id} value={sq.id}>
                   {sq.name} — {sq.formation} ({sq.slots.length} players)
@@ -723,14 +726,14 @@ export default function App() {
         {/* MAIN SPLIT: PLAYER SEARCH (LEFT) + PITCH SQUAD BUILDER (RIGHT) */}
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* LEFT: PLAYER CATALOG */}
-          <div className="xl:col-span-6 rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
+          <div id="players" className="min-w-0 xl:col-span-6 rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-white flex items-center gap-2">
                 <Search className="w-4 h-4 text-emerald-400" />
                 Player Database Search
               </h2>
               <span className="text-xs text-slate-400">
-                Type any name to search all {health?.index_players.toLocaleString() ?? "51,453"} players
+                Search all cards by name or ID. Position and style filters use loaded profiles.
               </span>
             </div>
 
@@ -794,7 +797,7 @@ export default function App() {
                 No players matched this filter.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[32rem] xl:max-h-[46rem] overflow-y-auto">
                 {catalogPlayers.map((p) => {
                   const inSquad = squadIdSet.has(p.id);
                   const isFetching = fetchingId === p.id;
@@ -817,7 +820,7 @@ export default function App() {
                             {p.name}
                           </div>
                           <div className="text-[11px] text-emerald-400 font-semibold">
-                            {p.position} • OVR {p.ovr}
+                            {p.in_db ? p.position + " • Base " : "Index "} {p.ovr}
                           </div>
                           <div className="text-[10px] text-slate-400 truncate">
                             {p.playing_style || "No Style"}
@@ -828,7 +831,7 @@ export default function App() {
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
-                          disabled={inSquad || isFetching}
+                          disabled={inSquad || !!fetchingId}
                           onClick={() => handleAddPlayer(p, "XI")}
                           className="px-2 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-40 text-emerald-300 text-[11px] font-semibold flex items-center justify-center gap-1"
                         >
@@ -843,7 +846,7 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          disabled={inSquad || isFetching}
+                          disabled={inSquad || !!fetchingId}
                           onClick={() => handleAddPlayer(p, "BENCH")}
                           className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] font-semibold"
                         >
@@ -859,7 +862,7 @@ export default function App() {
             {/* Pagination */}
             <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs text-slate-400">
               <span>
-                Cached matches: {catalogTotal} (showing {catalogPlayers.length})
+                Matches: {catalogTotal} (showing {catalogPlayers.length})
               </span>
               <div className="flex gap-1.5">
                 <button
@@ -883,7 +886,7 @@ export default function App() {
           </div>
 
           {/* RIGHT: INTERACTIVE PITCH & BENCH */}
-          <div className="xl:col-span-6 rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
+          <div id="pitch" className="min-w-0 xl:col-span-6 rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Users className="w-4 h-4 text-emerald-400" />
@@ -896,7 +899,11 @@ export default function App() {
                 <select
                   value={formation}
                   onChange={(e) => {
-                    setFormation(e.target.value);
+                    const name = e.target.value;
+                    setFormation(name);
+                    setXiSlots(prev => prev.map(slot => ({
+                      ...slot, assigned_position: FORMATION_PRESETS[name][slot.slot_index].pos,
+                    })));
                     setShowAiPitch(false);
                   }}
                   className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1 text-xs font-semibold text-white"
@@ -1047,6 +1054,19 @@ export default function App() {
               </div>
             )}
 
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
+              <label>Opponent
+                <select value={opponent} onChange={e => setOpponent(e.target.value)}
+                  className="mt-1 block w-full bg-slate-950 rounded-lg p-2 border border-slate-700">
+                  {["Any opponent", "Quick Counter", "Long Ball Counter", "Possession Game", "Out Wide", "Long Ball", "Overload", "High press", "Low block", "Two strikers"].map(name => <option key={name}>{name}</option>)}
+                </select>
+              </label>
+              <label>Coaching focus
+                <input value={focus} onChange={e => setFocus(e.target.value)} maxLength={500}
+                  placeholder="e.g. Stop cutbacks on mobile"
+                  className="mt-1 block w-full bg-slate-950 rounded-lg p-2 border border-slate-700" />
+              </label>
+            </div>
             <button
               type="button"
               onClick={handleAnalyze}

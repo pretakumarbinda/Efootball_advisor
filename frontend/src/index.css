@@ -9,3 +9,37 @@
     #166534 20%
   );
 }
+
+@theme {
+  --color-slate-950: #061411;
+  --color-slate-900: #0e221e;
+  --color-slate-800: #203b34;
+  --color-slate-700: #39564d;
+  --color-slate-400: #9bb9af;
+  --color-slate-300: #c2d8d0;
+}
+.coach-setup {
+  background: linear-gradient(112deg, #074434, #0c2821 70%);
+  position: relative;
+  isolation: isolate;
+}
+.coach-setup::before, .pitch-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("/efootball.svg") 55% center / auto 92% no-repeat;
+  opacity: .09;
+  pointer-events: none;
+}
+.coach-setup::before { z-index: -1; }
+.pitch-surface::before { background-position: center; background-size: 44%; opacity: .14; }
+html { scroll-padding-top: 8rem; }
+button:enabled, select { cursor: pointer; }
+input, select { min-width: 0; }
+button:focus-visible, a:focus-visible { outline: 2px solid #75edbc; }
+@media (max-width: 639px) {
+  .pitch-surface { min-height: 462px; }
+  .pitch-surface > div { width: 19%; }
+  .pitch-surface > div button[draggable], .pitch-surface img { object-fit: cover; }
+  .pitch-surface > div .w-12 { width: 38px; height: 38px; }
+}

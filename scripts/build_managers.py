@@ -2,7 +2,7 @@ import argparse
 import os
 import time
 
-from efootball_store import (
+from backend.efootball_store import (
     DEFAULT_DB_PATH,
     MANAGER_IMG_DIR,
     fetch_manager_from_efhub,
